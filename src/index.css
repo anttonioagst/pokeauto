@@ -1,0 +1,279 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* Fontes empacotadas no app (nada de CDN): Figtree variável para a interface e os números grandes,
+   JetBrains Mono para códigos, horários e tabelas de números. Subconjunto latin (cobre o português). */
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 900;
+  src: url('./assets/fonts/figtree-latin-wght.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  /* o olho da mono é maior que o da Figtree: 92% alinha a altura-x quando as duas dividem a linha */
+  size-adjust: 92%;
+  src: url('./assets/fonts/jetbrains-mono-latin-wght.woff2') format('woff2-variations');
+}
+
+/* Superfícies em degraus de cinza neutro; o acento violeta marca ação principal e item ativo. */
+:root {
+  --bg-app: #0a0a0a;
+  --bg-sidebar: #1e1e1e;
+  --bg-main: #181818;
+  --bg-panel: #1d1d1d;
+  --bg-panel-raised: #242424;
+  --bg-surface: #292929;
+  --bg-surface-hover: #333333;
+  --bg-recess: #141414;
+  --bg-input: #292929;
+  --border-subtle: rgb(252 252 252 / 0.06);
+  --border-default: rgb(252 252 252 / 0.09);
+  --border-strong: rgb(252 252 252 / 0.16);
+  --border-active: rgb(252 252 252 / 0.28);
+  /* contraste medido: mute >= 4.5 até surface (#292929); dim só sobre main/sidebar/panel */
+  --text-primary: #fcfcfc;
+  --text-secondary: #adadad;
+  --text-muted: #919191;
+  --text-dim: #8a8a8a;
+  color-scheme: dark;
+
+  /* Tema shadcn mapeado para o design antigo (só escuro; <html class="dark">). Mesmos degraus de cinza do kit. */
+  --background: var(--bg-main);
+  --foreground: var(--text-primary);
+  --card: var(--bg-panel);
+  --card-foreground: var(--text-primary);
+  --popover: var(--bg-panel-raised);
+  --popover-foreground: var(--text-primary);
+  --primary: #8b5cf6;
+  --primary-foreground: #0a0a0a;
+  --secondary: var(--bg-surface);
+  --secondary-foreground: var(--text-primary);
+  --muted: var(--bg-panel-raised);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--bg-surface);
+  --accent-foreground: var(--text-primary);
+  --destructive: #fca5a5;
+  --border: var(--border-default);
+  --input: rgb(252 252 252 / 0.12);
+  --ring: #9b7bf7;
+  --chart-1: #9b7bf7;
+  --chart-2: #6fc0f0;
+  --chart-3: #ffd166;
+  --chart-4: #4ade80;
+  --chart-5: #7dd3fc;
+  --radius: 0.625rem;
+  --sidebar: var(--bg-sidebar);
+  --sidebar-foreground: var(--text-secondary);
+  --sidebar-primary: #8b5cf6;
+  --sidebar-primary-foreground: #0a0a0a;
+  --sidebar-accent: var(--bg-panel-raised);
+  --sidebar-accent-foreground: var(--text-primary);
+  --sidebar-border: var(--border-default);
+  --sidebar-ring: #9b7bf7;
+}
+
+@theme inline {
+  --font-sans: 'Figtree', ui-sans-serif, -apple-system, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, monospace;
+  --color-app: var(--bg-app);
+  --color-sidebar: var(--bg-sidebar);
+  --color-bg: var(--bg-main);
+  --color-panel: var(--bg-panel);
+  --color-raised: var(--bg-panel-raised);
+  --color-strong: var(--bg-surface);
+  --color-hover: var(--bg-surface-hover);
+  --color-recess: var(--bg-recess);
+  --color-line-subtle: var(--border-subtle);
+  --color-line: var(--border-default);
+  --color-line-strong: var(--border-strong);
+  --color-line-active: var(--border-active);
+  --color-ink: var(--text-primary);
+  --color-ink-2: var(--text-secondary);
+  --color-mute: var(--text-muted);
+  --color-dim: var(--text-dim);
+  /* violeta: brand serve de texto (>= 4.5:1 até strong #292929) e de fundo com texto primary-foreground (6,4:1; sobre accent-strong 4,7:1);
+     primary é o preenchimento cheio (botões, barra do item ativo, switches) */
+  --color-brand: #9b7bf7;
+  --color-brand-hover: #ad94fa;
+  /* Estado (só estado, nunca decoração). Contraste medido sobre strong #292929: ok 8,35 · warn 10,09 · danger 7,67 · info 10,1.
+     Cada um tem -bg a 10% para faixas e chips. off = ponto de conta desligada (>= 3:1 sobre panel). */
+  --color-ok: #4ade80;
+  --color-ok-bg: rgb(74 222 128 / 0.1);
+  --color-warn: #fcd34d;
+  --color-warn-bg: rgb(252 211 77 / 0.1);
+  --color-danger: #fca5a5;
+  --color-danger-bg: rgb(248 113 113 / 0.1);
+  --color-info: #7dd3fc;
+  --color-info-bg: rgb(125 211 252 / 0.1);
+  --color-off: #6b6b6b;
+  /* Linguagem do jogo (pokeidle.io estilo.css): só em valores do jogo. XP azul, ouro/shiny dourado, raridade em 5 degraus. */
+  --color-xp: #6fc0f0;
+  --color-xp-deep: #3d8fd0;
+  --color-gold: #ffd166;
+  --color-rar-comum: #b9aeb3;
+  --color-rar-incomum: #6bc96b;
+  --color-rar-rara: #5fb8f0;
+  --color-rar-mitica: #be66ff;
+  --color-rar-lendaria: #ffc02e;
+  /* cores oficiais das marcas: só em ícones e na barra por categoria (>= 3:1 sobre panel) */
+  --color-twitch: #9146ff;
+  --color-kick: #53fc18;
+  --color-discord: #5865f2;
+  /* Escala de texto fora dos padrões do Tailwind: 15 título de cartão, 13 corpo, 11 rótulo (12 = text-xs, 14 = text-sm, 20 = text-xl). */
+  /* Escala da rodada 2: tudo um degrau acima (corpo 14, apoio 13, rótulo 12). */
+  --color-wood: #5a3038;
+  --color-wood-line: #2a0a12;
+  --color-slot: #1a1216;
+  --text-micro: 0.75rem;
+  --text-micro--line-height: 1rem;
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.125rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.375rem;
+  --text-md: 1rem;
+  --text-md--line-height: 1.5rem;
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 10px;
+  --radius-xs: 2px;
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-input: var(--input);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+html, body, #root { height: 100%; }
+
+/*
+ * Sistema responsivo (desktop 1280x720 até ultrawide, janela estreita até ~960 px).
+ * - Telas de leitura usam pa-page: largura máxima 1680 px, centrada, com margem lateral que respira (16 a 48 px).
+ * - Cartões e blocos reagem ao PRÓPRIO tamanho com container queries (@container e @sm:, @md:, @min-[...]:),
+ *   porque a largura útil depende da sidebar, do painel de Objetivos e da grade de contas, não da janela.
+ * - Tipo: Figtree (interface e números grandes) e JetBrains Mono (código, hora, tabela de números, log, /comando).
+ *   pa-mono = mono + algarismos tabulares (pode quebrar linha); pa-num = pa-mono que nunca quebra.
+ * - Escala (px): 30 h1 página · 22 h2 seção · 16 h3 cartão · 14 corpo · 13 apoio · 12 rótulo.
+ *   Pesos: 700 títulos e números-chave, 600 nomes e ênfase, 500 rótulo, 400 corpo.
+ *   pa-stat é o número grande de cartão (Figtree 700, algarismos tabulares).
+ */
+@utility pa-page { margin-inline: auto; width: 100%; max-width: 1680px; padding-inline: clamp(1rem, 3.2vw, 3rem); }
+@utility pa-gutter { padding-inline: clamp(1rem, 3.2vw, 3rem); }
+@utility pa-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: 'calt' 0; }
+@utility pa-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: 'calt' 0; white-space: nowrap; }
+@utility pa-h1 { font-size: 1.875rem; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; text-wrap: balance; }
+@utility pa-h2 { font-size: 1.375rem; line-height: 1.25; font-weight: 700; letter-spacing: -0.012em; text-wrap: balance; }
+@utility pa-h3 { font-size: 1rem; line-height: 1.3; font-weight: 700; letter-spacing: -0.004em; }
+@utility pa-label { font-size: 0.8125rem; line-height: 1.125rem; font-weight: 500; color: var(--text-secondary); }
+@utility pa-stat { font-family: var(--font-sans); font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: -0.015em; white-space: nowrap; line-height: 1.1; }
+body {
+  @apply bg-bg text-ink antialiased;
+  margin: 0;
+  font-size: 14px;
+}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--bg-surface-hover); border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+.drag { -webkit-app-region: drag; }
+.no-drag { -webkit-app-region: no-drag; }
+
+/*
+ * Linguagem do card do treinador do PokeIdle, traduzida para o tema escuro:
+ * faixa de madeira/vinho no topo do card e "vãos" afundados (retrato, moedas, time, mochila).
+ */
+@utility pa-wood {
+  background: linear-gradient(180deg, rgb(90 48 56 / 0.55) 0%, rgb(58 24 32 / 0.35) 70%, transparent 100%);
+  box-shadow: inset 0 1px 0 rgb(241 211 183 / 0.08);
+}
+@utility pa-slot {
+  background: var(--color-slot);
+  box-shadow: inset 0 0 0 1.5px var(--color-wood-line), 0 1px 0 rgb(231 168 109 / 0.14);
+}
+@utility pa-nick { font-weight: 700; color: #fff; letter-spacing: 0.005em; text-shadow: 0 1px 0 var(--color-wood-line), 0 0 1px var(--color-wood-line); }
+
+/* Base em camada: os utilitários (e os componentes shadcn) sempre ganham destas regras. */
+@layer base {
+input:not([data-slot]), select:not([data-slot]) {
+  @apply rounded-sm border border-line bg-strong px-2.5 py-1.5 text-sm text-ink;
+}
+input:not([data-slot]):hover:not(:disabled), select:not([data-slot]):hover:not(:disabled) { border-color: var(--border-strong); }
+input::placeholder { color: var(--color-mute); }
+input:disabled, select:disabled { opacity: 0.5; }
+
+/* foco visível em tudo que é interativo */
+:is(button, a, input, select, textarea, summary, [role='switch'], [role='tab'], [role='checkbox'], [role='menuitem'], [tabindex]):focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+input:not([data-slot]):focus-visible, select:not([data-slot]):focus-visible { border-color: var(--color-brand); }
+/* dentro de contêineres que cortam (rolagem, overflow-hidden) o anel não pode ficar para fora */
+:is(.pa-ring-in) :is(button, a, input, select, [role='checkbox']):focus-visible { outline-offset: -2px; }
+
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+}
+
+@keyframes pa-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.pa-in { animation: pa-in 160ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}

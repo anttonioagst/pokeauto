@@ -1,0 +1,37 @@
+/* F8a · Mercado do farm. Só tokens do tema (index.css); sem animação contínua. */
+.fm-root { display: grid; gap: 0.75rem; container-type: inline-size; }
+.fm-section { display: grid; gap: 0.75rem; }
+.fm-section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 0.75rem; border-bottom: 1px solid var(--color-line-subtle); padding-bottom: 0.5rem; }
+.fm-section-head h3 { font-size: 0.9375rem; font-weight: 600; color: var(--color-ink); }
+.fm-section-head span { font-size: 0.8125rem; color: var(--color-mute); }
+.fm-group { display: grid; gap: 0.625rem; }
+.fm-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; }
+.fm-cards { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.fm-compare { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
+.fm-card { display: grid; align-content: start; gap: 0.5rem; min-width: 0; border: 1px solid var(--color-line); border-radius: 0.5rem; background: var(--color-raised); padding: 0.75rem; }
+.fm-card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.fm-list { display: grid; gap: 0.625rem; margin: 0; }
+.fm-block { display: grid; gap: 0.25rem; }
+.fm-block h4, .fm-observed h4 { font-size: 0.8125rem; font-weight: 600; color: var(--color-ink-2); }
+.fm-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 0.75rem; font-size: 0.875rem; }
+.fm-row dt { color: var(--color-mute); }
+.fm-row dd { margin: 0; color: var(--color-ink); text-align: right; min-width: 0; }
+.fm-note { font-size: 0.8125rem; line-height: 1.25rem; color: var(--color-mute); text-wrap: pretty; }
+.fm-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.fm-samples { display: grid; gap: 0.25rem; font-size: 0.8125rem; }
+.fm-samples li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.fm-inline { grid-column: 1 / -1; padding-bottom: 0.5rem; }
+.fm-projections { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
+.fm-proj { display: grid; align-content: start; gap: 0.5rem; border: 1px solid var(--color-line); border-radius: 0.5rem; background: var(--color-raised); padding: 0.75rem; min-width: 0; }
+.fm-proj-head { display: flex; align-items: center; gap: 0.5rem; }
+.fm-basis { font-size: 0.8125rem; line-height: 1.25rem; color: var(--color-ink-2); }
+.fm-qty, .fm-budget { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; border: 0; margin: 0; padding: 0; min-width: 0; }
+.fm-qty legend, .fm-budget legend { float: left; width: 100%; font-size: 0.8125rem; color: var(--color-mute); margin-bottom: 0.25rem; }
+.fm-chip-btn { min-height: 2rem; min-width: 2.5rem; border: 1px solid var(--color-line); border-radius: 0.375rem; background: var(--color-strong); color: var(--color-ink-2); padding: 0 0.75rem; font-size: 0.875rem; font-weight: 600; cursor: pointer; }
+.fm-chip-btn:hover { background: var(--color-hover); color: var(--color-ink); }
+.fm-chip-btn[aria-pressed='true'] { border-color: var(--color-brand); color: var(--color-brand); }
+.fm-chip-btn:focus-visible, .fm-field input:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.fm-field { display: grid; gap: 0.125rem; font-size: 0.8125rem; color: var(--color-mute); }
+.fm-field input { width: 8.5rem; min-height: 2rem; border: 1px solid var(--color-line); border-radius: 0.375rem; background: var(--color-recess); color: var(--color-ink); padding: 0 0.5rem; font-variant-numeric: tabular-nums; }
+.fm-observed ul { display: grid; gap: 0.25rem; font-size: 0.8125rem; }
+.fm-observed li { display: flex; flex-wrap: wrap; gap: 0.125rem 0.75rem; }

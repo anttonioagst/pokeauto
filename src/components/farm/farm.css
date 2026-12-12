@@ -1,0 +1,99 @@
+/* Farm (F7b): só o que as classes utilitárias não resolvem. Cores e raios vêm dos tokens de index.css. */
+.farm-body {
+  display: grid;
+  gap: 18px;
+  padding: 4px var(--pad, 20px) var(--pad, 20px);
+  min-width: 0;
+}
+.farm-body-flat {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.farm-nums {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 16px 20px;
+}
+.farm-num-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-muted);
+}
+.farm-num-value {
+  margin-top: 2px;
+  white-space: nowrap;
+  font: 700 clamp(26px, 2.2vw, 32px) / 1.1 Barlow, Archivo, sans-serif;
+  letter-spacing: 0.2px;
+  font-variant-numeric: tabular-nums;
+}
+.farm-num-unit {
+  margin-left: 4px;
+  font: 600 13px/1 Archivo, sans-serif;
+  letter-spacing: 0;
+  color: var(--text-muted);
+}
+.farm-num-note {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 16px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.farm-rule {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+}
+.farm-tile {
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  background: var(--bg-recess);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.farm-tile[data-lead='true'] {
+  border-color: var(--border-active);
+  background: var(--bg-panel-raised);
+}
+.farm-objective {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.farm-objective button {
+  display: flex;
+  min-height: 44px;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-recess);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+}
+.farm-objective button[aria-checked='true'] {
+  border-color: var(--color-primary);
+  background: rgb(255 198 85 / 0.1);
+  color: var(--color-brand);
+}
+.farm-objective button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+@container (max-width: 520px) {
+  .farm-objective { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.farm-scroll-x { overflow-x: auto; overscroll-behavior-x: contain; }
+.farm-body button,
+.farm-body-flat button { text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .farm-objective button { transition: none; }
+}
