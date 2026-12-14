@@ -1,5 +1,5 @@
-// Cenários reais (fixtures anonimizadas): Kanto Nv 1–40 do welcome e espécies do creatures.json público.
-// treinador-demo: treinador Nv 25, Squirtle (inicial) Nv 22; treinador-beta: treinador Nv 21, Charmander (inicial) Nv 22.
+// Cenários reais (contas do Antonio, 2026-12): Kanto Nv 1–40 do welcome e espécies do creatures.json público.
+// trainer_main: treinador Nv 25, Squirtle (inicial) Nv 22; trainer_alt_one: treinador Nv 21, Charmander (inicial) Nv 22.
 import { describe, expect, it } from 'vitest';
 import species from './fixtures/kanto-species.json';
 import huntsRaw from './fixtures/kanto-hunts.json';
@@ -82,7 +82,7 @@ describe('cérebro de hunt: estimativa pelas fórmulas do jogo', () => {
     expect(why).toMatch(/menos|não rende/);
   });
 
-  it('time fraco (treinador-beta) fica onde aguenta: medido baixo não empurra para Nv 20 de tipo ruim', () => {
+  it('time fraco (trainer_alt_one) fica onde aguenta: medido baixo não empurra para Nv 20 de tipo ruim', () => {
     const { brain } = brainFor(21, CHARMANDER);
     brain.record('bulbasaur', 35_000, 10, 0);
     const ranked = brain.rank();
@@ -214,7 +214,7 @@ describe('cérebro no motor (Meta Rush / Autopilot completo)', () => {
   });
 });
 
-describe('teto das hunts: treinador-demo (Squirtle Nv 32, treinador 32) preso em Nv 10', () => {
+describe('teto das hunts: trainer_main (Squirtle Nv 32, treinador 32) preso em Nv 10', () => {
   const SQ32 = { ...SQUIRTLE, level: 32 };
   // Medido ao vivo em 2026-12-11: Rhyhorn Nv 30 ~281 mil XP/h, Vulpix Nv 20 ~209 mil, Diglett Nv 10 ~133 mil.
   const live = (slug: string) => (levelOf(slug) >= 30 ? 280_000 : levelOf(slug) >= 20 ? 200_000 : levelOf(slug) >= 10 ? 130_000 : 20_000);
@@ -499,4 +499,15 @@ it('level-up do ativo não descarta a medição nem reinicia a janela do motor',
   i.active = { ...SQUIRTLE, level: SQUIRTLE.level + 2 };
   expect(brain.measurementKey()).toBe(key);
   expect(brain.estimate('charmander')?.measured).toMatchObject({ minutes: 5, kph: 300 });
+});
+
+it('rounding noise in XP does not reset the benchmark, but a real boost does', () => {
+  const i = input(189, { ...SQUIRTLE });
+  const brain = new HuntBrain({ input: () => i, now: () => 1, memory: emptyMemory, save: () => {} });
+  i.xpMult.trainer = 2.38045738;
+  const key = brain.measurementKey();
+  i.xpMult.trainer = 2.38049267;
+  expect(brain.measurementKey()).toBe(key);
+  i.xpMult.trainer = 2.5;
+  expect(brain.measurementKey()).not.toBe(key);
 });

@@ -212,6 +212,8 @@ export function useGameData(): GameData {
 export function itemIcon(d: GameData, q: { icon?: string | null; id?: string | number | null; name?: string | null }): string | null {
   const byId = q.id != null ? d.itemIconById.get(String(q.id)) : undefined;
   const byName = q.name ? d.itemIconByName.get(q.name.trim().toLowerCase()) : undefined;
+  // The item list uses a short markitems path. The icon index holds the working asset URL.
+  if (q.icon?.startsWith('/assets/markitems/') && byId) return assetUrl(byId);
   return assetUrl(q.icon || byId || byName || (q.name ? guessIconByName(q.name) : null));
 }
 

@@ -4,7 +4,7 @@
 //  - Nenhuma leitura é calculada de novo. Os números vêm do `FarmView` do main; aqui só se escolhe, formata e rotula.
 //  - `null` (lido e desconhecido), `0` (zero observado) e campo ausente (nunca lido) têm três saídas diferentes.
 //  - Moedas e unidades nunca se somam entre si. Totais são sempre por unidade ou por moeda, com cobertura.
-//  - O objetivo tem uma única fonte (`autopilot.objective`). Nada daqui grava objetivo, modo ou permissão.
+//  - This module never changes the objective, mode or permissions.
 import type { AccountView, AutopilotConfig, AutopilotMode, HuntObjective } from '../../shared/types';
 import type {
   ReserveView, BoostEffect, Counter, Currency, DropProjection, FarmComparison, FarmContext, FarmCurrent, FarmObjective, FarmView, GapCode,
@@ -754,13 +754,13 @@ function sumReadings(key: string, label: string, unit: ReadingUnit, readings: (R
 }
 
 /**
- * Agrupa por meta pedida (`autopilot.objective`, a única fonte). Cada total soma só a mesma unidade entre contas;
+ * Agrupa pelo objetivo do plano de RMT quando ativo, ou pela meta configurada. Cada total soma só a mesma unidade;
  * o mesmo item de drop conta uma vez por conta; ouro, Gemas e Diamantes ficam em linhas separadas.
  */
-export function homeGroups(accounts: readonly Pick<AccountView, 'id' | 'autopilot' | 'farm'>[]): HomeGroup[] {
-  const groups = new Map<FarmObjective, Pick<AccountView, 'id' | 'autopilot' | 'farm'>[]>();
+export function homeGroups(accounts: readonly Pick<AccountView, 'id' | 'autopilot' | 'farm' | 'strategicGoal'>[]): HomeGroup[] {
+  const groups = new Map<FarmObjective, Pick<AccountView, 'id' | 'autopilot' | 'farm' | 'strategicGoal'>[]>();
   for (const a of accounts) {
-    const o = objectiveOf(a.autopilot);
+    const o = a.strategicGoal?.objective ?? objectiveOf(a.autopilot);
     groups.set(o, [...(groups.get(o) ?? []), a]);
   }
   return OBJECTIVE_ORDER.filter((o) => groups.has(o)).map((objective) => {

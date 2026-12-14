@@ -62,6 +62,9 @@ export interface SniperDeps {
   tradable(): Set<string> | null;
   ledger: SpendLedger;
   log(kind: DecisionLog['kind'], message: string): void;
+  goalLimit?(id: string): number;
+  reserveGoal?(id: string, amount: number): boolean;
+  finishGoal?(id: string, complete: boolean): void;
   random?(): number;
 }
 
@@ -69,8 +72,8 @@ export class RotomSniper {
   private nextAt = 0;
   private idx = 0;
   private seq = 0;
-  private quote: { seq: number; target: SniperTarget; rule: string; at: number } | null = null;
-  private buy: { itemId: string; plan: SnipePlan; at: number; goldBefore: number | null } | null = null;
+  private quote: { goalId?: string; seq: number; target: SniperTarget; rule: string; at: number } | null = null;
+  private buy: { goalId?: string; itemId: string; plan: SnipePlan; at: number; goldBefore: number | null } | null = null;
   status = 'Desligada.';
 
   constructor(private deps: SniperDeps) {}
@@ -100,7 +103,7 @@ export class RotomSniper {
     const now = this.deps.now();
     const cfg = this.deps.config();
     if (this.quote && this.quote.rule !== JSON.stringify(cfg)) this.invalidateQuote();
-    if (!cfg.enabled) { this.status = 'Desligada.'; return; }
+    if (!cfg.enabled && !this.buy?.goalId) { this.status = 'Desligada.'; return; }
     if (this.quote && now - this.quote.at > QUOTE_WAIT_MS) {
       this.deps.log('warn', `Sniper: sem resposta da cotação de ${this.deps.itemName(this.quote.target.itemId)}`);
       this.quote = null;
@@ -109,6 +112,7 @@ export class RotomSniper {
       // Sem o evento, o ouro diz se a compra saiu: a queda (até o total mandado) conta no teto do dia.
       const b = this.buy;
       this.buy = null;
+      if (b.goalId) { this.deps.finishGoal?.(b.goalId, false); return; }
       const gold = this.deps.gold();
       const drop = b.goldBefore !== null && gold !== null ? Math.min(b.plan.total, Math.max(0, b.goldBefore - gold)) : 0;
       const name = this.deps.itemName(b.itemId);
@@ -145,6 +149,23 @@ export class RotomSniper {
     this.status = `Consultando ${this.deps.itemName(target.itemId)} (até ${target.maxPrice.toLocaleString('pt-BR')}/un).`;
   }
 
+  private nextGoalAt = 0;
+
+  pendingGoal(id: string): boolean { return this.buy?.goalId === id; }
+
+  requestGoal(id: string, itemId: number, quantity: number): void {
+    const now = this.deps.now();
+    if (this.buy || this.quote || now < this.nextGoalAt || this.deps.blockReason()) return;
+    const limit = this.deps.goalLimit?.(id) ?? 0;
+    if (!limit) return;
+    const seq = ++this.seq;
+    const config = this.deps.config();
+    this.nextGoalAt = now + Math.max(60_000, config.intervalMin * 60_000);
+    if (this.deps.send({ t: 'market.cotarLote', tipo: 'item', itemId, moeda: 'gold', qtd: quantity, seq }).ok)
+      this.quote = { goalId: id, seq, rule: JSON.stringify(config), at: now,
+        target: { itemId: String(itemId), maxPrice: limit, maxQty: quantity } };
+  }
+
   invalidateQuote(): void {
     this.quote = null;
     this.status = 'Cotação descartada. Aguardando nova consulta.';
@@ -155,7 +176,8 @@ export class RotomSniper {
     const q = parseQuote(m);
     if (q && this.quote && q.seq === this.quote.seq && q.itemId === this.quote.target.itemId) {
       const cfg = this.deps.config();
-      const target = cfg.targets.find(t => t.itemId === q.itemId);
+      const goalId = this.quote.goalId;
+      const target = goalId ? this.quote.target : cfg.targets.find(t => t.itemId === q.itemId);
       const tradable = this.deps.tradable();
       if (!cfg.enabled || !target || JSON.stringify(cfg) !== this.quote.rule ||
           this.deps.now() - this.quote.at > QUOTE_WAIT_MS || this.deps.blockReason() ||
@@ -164,7 +186,7 @@ export class RotomSniper {
         return;
       }
       this.quote = null;
-      this.onQuote(target, q.tiers);
+      this.onQuote(target, q.tiers, goalId);
       return;
     }
     if (m.t === 'batalha' && Array.isArray(m.ev)) {
@@ -172,13 +194,15 @@ export class RotomSniper {
     }
   }
 
-  private onQuote(target: SniperTarget, tiers: PriceTier[]): void {
+  private onQuote(target: SniperTarget, tiers: PriceTier[], goalId?: string): void {
     const now = this.deps.now();
     const cfg = this.deps.config();
     const name = this.deps.itemName(target.itemId);
     const cheapest = tiers[0]?.preco ?? null;
     const b = this.budget(now);
-    const plan = planSnipe(tiers, target.maxPrice, target.maxQty, b.value);
+    const budget = goalId ? Math.min(b.value, target.maxPrice, this.deps.goalLimit?.(goalId) ?? 0) : b.value;
+    const plan = planSnipe(tiers, target.maxPrice, target.maxQty, budget);
+    if (goalId && (plan.qtd !== target.maxQty || !Number.isSafeInteger(plan.total) || plan.total <= 0)) return;
     if (!plan.qtd) {
       const why = b.why ?? (cheapest === null ? 'nenhum anúncio' : cheapest > target.maxPrice ? `menor preço ${cheapest.toLocaleString('pt-BR')} acima do seu teto` : 'orçamento do dia não cobre 1 unidade');
       this.status = `${name}: nada a comprar (${why}).`;
@@ -191,9 +215,10 @@ export class RotomSniper {
       this.deps.log('info', `[simulação] Sniper compraria ${label}`);
       return;
     }
+    if (goalId && !this.deps.reserveGoal?.(goalId, plan.total)) return;
     const r = this.deps.send({ t: 'market.comprarLote', tipo: 'item', itemId: Number(target.itemId), moeda: 'gold', qtd: plan.qtd, precoMax: plan.precoMax, totalMax: plan.total });
-    if (!r.ok) { this.status = `Não comprei: ${r.reason}.`; return; }
-    this.buy = { itemId: target.itemId, plan, at: now, goldBefore: this.deps.gold() };
+    if (!r.ok) { if (goalId) this.deps.finishGoal?.(goalId, false); this.status = `Não comprei: ${r.reason}.`; return; }
+    this.buy = { goalId, itemId: target.itemId, plan, at: now, goldBefore: this.deps.gold() };
     this.status = `Comprando ${label}; aguardando o jogo confirmar.`;
     this.deps.log('restock', `Sniper: market.comprarLote ${label}`);
   }
@@ -207,12 +232,13 @@ export class RotomSniper {
     const qtd = Math.max(0, Math.floor(fin(e.qtd) ?? 0));
     const total = Math.max(0, Math.round(fin(e.total) ?? 0));
     const name = this.deps.itemName(b.itemId);
+    if (b.goalId) this.deps.finishGoal?.(b.goalId, e.qtd === b.plan.qtd && Number.isSafeInteger(e.total) && total > 0 && total <= b.plan.total);
     if (!qtd) {
       this.status = `${name}: os anúncios sumiram antes da compra.`;
       this.deps.log('info', `Sniper: ${name}: nada comprado${typeof e.motivo === 'string' ? ` (${e.motivo})` : ''}`);
       return;
     }
-    this.deps.ledger.add('sniperGold', total, this.deps.now());
+    if (!b.goalId) this.deps.ledger.add('sniperGold', total, this.deps.now());
     this.deps.noteSuccess();
     this.status = `Comprou ${qtd}× ${name} por ${total.toLocaleString('pt-BR')}.`;
     this.deps.log('restock', `Sniper: comprou ${qtd}× ${name} por ${total.toLocaleString('pt-BR')} de ouro (confirmado pelo jogo)`);
@@ -223,6 +249,7 @@ export class RotomSniper {
     const now = this.deps.now();
     const p = this.buy ?? this.quote;
     if (!p || now - p.at > ERROR_ATTRIBUTION_MS) return false;
+    if (this.buy?.goalId) this.deps.finishGoal?.(this.buy.goalId, false);
     const what = this.buy ? 'compra' : 'cotação';
     this.buy = null;
     this.quote = null;

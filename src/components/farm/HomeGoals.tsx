@@ -25,7 +25,7 @@ function Total({ t, item }: { t: HomeTotal; item?: number }) {
         {t.total.text}{t.total.kind !== 'missing' && <span className="farm-num-unit">{t.unit}</span>}
       </div>
       <div className="farm-num-note">
-        {t.counted} de {t.of} {t.of === 1 ? 'conta' : 'contas'} medida{t.counted === 1 ? '' : 's'}
+        {t.counted} de {t.of} {t.of === 1 ? 'conta' : 'contas'} medida{t.of === 1 ? '' : 's'}
         {t.estimated ? ' · inclui estimativa' : ''}{partial ? ' · cobertura parcial' : ''}
       </div>
     </div>

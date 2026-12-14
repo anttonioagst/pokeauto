@@ -16,7 +16,7 @@ import type {
 import { measured, unavailable } from '../../../shared/farm';
 import type { WsWireEntry } from '../../pokeidle/protocol';
 import { priceBattleUseByKind } from '../../autopilot/farm-policy';
-import { createFarmRecorder, FarmTrail, type AccountFarmRecorder, type MeasurementEvent, type TrailOrigin } from '../measurement';
+import { createFarmRecorder, FarmNormalizer, FarmTrail, type AccountFarmRecorder, type MeasurementEvent, type TrailOrigin } from '../measurement';
 import { EMPTY_EXTRAS, type FarmExtras, type FarmExtrasInput } from './extras';
 import { fitHistory, sanitizeFarmHistory } from './history';
 
@@ -40,6 +40,7 @@ export interface AccountFarmDeps {
   save(history: FarmHistoryV1): void;
   /** Server echo of the Outland tier (F3 engine.onOutlandTier). */
   onTier?(tier: number | null): void;
+  isOutlandHunt?(slug: string): boolean;
   /** View parts from F3/F4/F5; omitted = measurement only. */
   extras?(base: Pick<FarmExtrasInput, 'current' | 'history' | 'now'>): FarmExtras;
   /** Legacy data (huntMemory) exists: the empty state says 'legacy' instead of 'unavailable'. */
@@ -53,7 +54,7 @@ type Link = 'light' | 'visual' | 'off';
 
 export class AccountFarm {
   readonly recorder: AccountFarmRecorder;
-  private readonly trail = new FarmTrail();
+  private readonly trail: FarmTrail;
   private untap: (() => void) | null = null;
   private unsubscribe: () => void;
   /** Lifted generation: base of the attached client and highest seen. */
@@ -70,9 +71,10 @@ export class AccountFarm {
   private disposed = false;
   private seq = 0;
   private lastTier: number | null | undefined;
-  private currentCache: { at: number; current: FarmCurrent | null } | null = null;
+  private currentCache: { at: number; current: FarmCurrent | null; segments: readonly FarmSegment[] } | null = null;
 
   constructor(private readonly deps: AccountFarmDeps) {
+    this.trail = new FarmTrail(new FarmNormalizer(deps.isOutlandHunt));
     let ball: Record<number, number | null> = {};
     let item: Record<number, number | null> = {};
     this.recorder = createFarmRecorder({
@@ -142,7 +144,7 @@ export class AccountFarm {
     for (const e of events) {
       if (e.kind !== 'arrival-confirmed') continue;
       // Echo only: the tier the server applied. A sent tier is never confirmation.
-      const tier = /^outland/i.test(e.slug) && origin.confirmation !== 'none' ? e.tier ?? null : null;
+      const tier = (this.deps.isOutlandHunt?.(e.slug) || /^outland/i.test(e.slug)) && origin.confirmation !== 'none' ? e.tier ?? null : null;
       if (tier !== this.lastTier) { this.lastTier = tier; try { this.deps.onTier?.(tier); } catch { /* engine fault stays out of measurement */ } }
     }
   }
@@ -194,6 +196,14 @@ export class AccountFarm {
   /** Only a live, running, compatible reading of that very route; short samples and suspended readings never. */
   readings(): FarmReadingsForEngine {
     return {
+      previousVisits: () => this.currentCache?.segments ?? [],
+      liveVisit: () => {
+        if (this.link !== 'light' || this.disposed) return null;
+        const d = this.recorder.diagnostics();
+        if (d.suspended !== null || d.recovering || d.visitId === null) return null;
+        const c = this.liveCurrent(this.deps.clock.now());
+        return c?.visitId === d.visitId ? c : null;
+      },
       current: (slug) => {
         if (this.link !== 'light' || this.disposed) return null;
         const d = this.recorder.diagnostics();
@@ -211,7 +221,8 @@ export class AccountFarm {
    */
   private liveCurrent(now: number): FarmCurrent | null {
     if (!this.currentCache || now - this.currentCache.at >= FARM_VIEW_MS || now < this.currentCache.at) {
-      this.currentCache = { at: now, current: this.recorder.snapshot().current };
+      const snap = this.recorder.snapshot();
+      this.currentCache = { at: now, current: snap.current, segments: snap.history.segments };
     }
     return this.currentCache.current;
   }
@@ -234,7 +245,7 @@ export class AccountFarm {
   private build(now: number): FarmView {
     const live = this.link === 'light';
     const snap = this.recorder.snapshot();
-    if (live) this.currentCache = { at: now, current: snap.current };
+    if (live) this.currentCache = { at: now, current: snap.current, segments: snap.history.segments };
     const prev = this.cached;
     let current: FarmCurrent | null = live ? snap.current : null;
     let stale = false;

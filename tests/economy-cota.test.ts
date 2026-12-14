@@ -1,6 +1,6 @@
 // Teto diário, prioridade e Golden Potion com números vistos ao vivo em 11/12/2026 (events.ndjson):
-// - treinador-beta: ~300 mil parados, teto de 40% batido, 6 Small Potion por minuto e Revive em 3/5 esperando lote;
-// - treinador-demo: Golden Potion (2.500) escolhida para time fraco, Revive zerado antes da queda em Vulpix Nv 20;
+// - trainer_alt_one: ~300 mil parados, teto de 40% batido, 6 Small Potion por minuto e Revive em 3/5 esperando lote;
+// - trainer_main: Golden Potion (2.500) escolhida para time fraco, Revive zerado antes da queda em Vulpix Nv 20;
 // - avisos "teto do dia atingido" repetidos a cada rodada (59× Golden, 27× Revive em 12 h).
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ECONOMY, type EconomyConfig, type SpendData } from '../shared/types';
@@ -68,7 +68,7 @@ describe('teto do dia contra o ouro/h real', () => {
     expect(essentialCap(300_000, 200_000, 90)).toBe(500_000);
   });
 
-  it('conta presa no teto (treinador-beta): revive primeiro, poção pelo fôlego em lote, bola espera', () => {
+  it('conta presa no teto (trainer_alt_one): revive primeiro, poção pelo fôlego em lote, bola espera', () => {
     // gold 300 mil, gasto hoje 201 mil → teto 200,4 mil (batido), fôlego até 350,7 mil. Consumo ~290 poções/h.
     const ball: ShopEntry = { kind: 'ball', id: 1, name: 'Poke Ball', category: 'ball', price: 5, buyable: true, catchRate: 1 };
     const budget = { gold: 300_000, reserve: 1000, capToday: dailyCap(300_000, 201_000, 40), spentToday: 201_000, essentialCap: essentialCap(300_000, 201_000, 40) };

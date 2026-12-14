@@ -80,7 +80,7 @@ export class ActionGate {
     return this.push(msg, now, owner);
   }
 
-  /** Pedido feito à mão pelo usuário (ex.: /hunt): só o limite de taxa vale. */
+  /** Pedido feito à mão pelo Antonio (ex.: /hunt): só o limite de taxa vale. */
   sendManual(msg: Dict): SendResult {
     const now = this.deps.now();
     const why = this.rateReason(now);
@@ -128,7 +128,7 @@ export class ActionGate {
     this.halted = null;
     this.backoffUntil = 0;
     this.streak = 0;
-    if (was) { this.deps.onHaltChange(null); this.deps.log('info', 'Automação retomada pelo usuário'); }
+    if (was) { this.deps.onHaltChange(null); this.deps.log('info', 'Automação retomada pelo Antonio'); }
   }
 }
 

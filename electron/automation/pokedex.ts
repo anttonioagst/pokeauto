@@ -62,7 +62,8 @@ export function parseHuntCatalog(raw: unknown): HuntEntry[] {
       if (pokeId === null || pokeId < 1) continue;
       species.push({ pokeId, name: typeof e.nome === 'string' && e.nome ? e.nome : `#${pokeId}`, points: fin(e.pontos) ?? 0 });
     }
-    const entry: HuntEntry = { slug, name: typeof h.nome === 'string' ? h.nome : slug, area: typeof h.area === 'string' ? h.area : '', level, species };
+    const entry: HuntEntry = { slug, name: typeof h.nome === 'string' ? h.nome : slug, area: h.area === 'outland' || h.regiao === 'outland' || /^outland/i.test(slug)
+      ? 'outland' : typeof h.area === 'string' ? h.area : '', level, species };
     if (req !== null && req !== level) entry.minLevel = req;
     out.push(entry);
   }

@@ -16,6 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shadcn/ta
 import { Input } from '@/components/shadcn/input';
 import { Banner, Chip, Details, Dot, EmptyState, Meter, Metric, Select, Tip, toneText, type Tone } from './kit';
 import { useNow } from './AccountFarmCard';
+import { PurchaseGoalCard } from './farm/PurchaseGoalCard';
 import { FarmObjectivePanel } from './farm/ObjectivePanel';
 import { FarmTeamPanel } from './farm/TeamPanel';
 import { FarmVisitPanel } from './farm/VisitPanel';
@@ -142,7 +143,29 @@ export function AutopilotTab({ account }: { account: AccountView | undefined }) 
         </TabsList>
 
         <TabsContent value="plan" className="flex min-w-0 flex-col gap-4">
+          {cfg.mode === 'full' && (
+            <Card title="Plano automático de RMT">
+              <div className="px-4 py-2">
+                <Toggle label="Deixar o Autopilot escolher o objetivo após o nível 200"
+                  description="Alterna entre loot, raros e Gold conforme as amostras e a reserva da conta."
+                  checked={cfg.strategicRmt ?? ((cfg.objective ?? 'xp') === 'xp')}
+                  onChange={strategicRmt => set({ strategicRmt })} />
+              </div>
+            </Card>
+          )}
+          {account.strategicGoal && (
+            <Card title="Próxima meta">
+              <div className="flex flex-col gap-1 px-4 py-3">
+                <p className="text-sm font-medium">{account.strategicGoal.title}</p>
+                <p className="text-sm text-muted-foreground">{account.strategicGoal.reason}</p>
+                {account.strategicGoal.sources?.map(source => (
+                  <a key={source.url} className="break-words text-xs text-brand underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+                ))}
+              </div>
+            </Card>
+          )}
           {account.progression && <PlanCard accountId={account.id} plan={account.progression} cfg={account.progressionConfig} full={cfg.mode === 'full'} onFull={() => set({ mode: 'full' })} />}
+          <PurchaseGoalCard key={account.id} account={account} />
           <FarmObjectivePanel account={account} variant="card" now={now} />
           <FarmVisitPanel account={account} variant="card" now={now} />
         </TabsContent>

@@ -1,13 +1,13 @@
 // Normalizador ordenado (F2): mensagens do socket → eventos de medição, na ordem do socket.
 //
-// Só lê campos que o app já lê hoje (MetricsTracker, XpMultMeter, dropsFromEvent, bag.ts, central.ts, engine.onBattle).
-// Nenhum nome de campo novo vira leitor de produção aqui. Regras:
+// Lê campos confirmados do estado e dos eventos do cliente oficial. Regras:
 //  - cada abate leva o slug vigente NAQUELE ponto do lote (kill A / hunt B / kill B não vai tudo para B);
 //  - lote de geração antiga é descartado; geração nova suspende a leitura (buraco de conexão) até reconfirmar;
 //  - campo ausente vira null, zero observado vira 0;
 //  - `capturado` shiny e `shiny.captura` do mesmo fato viram uma captura só;
 //  - contadores do estado saem como total (o recorder usa o delta e nunca soma com o evento do mesmo fato).
 import type { BoostEffect, FarmArea, FarmContext, FarmEventBase, FarmRawBatch, TeamMember } from '../../../shared/farm';
+import { knownOutlandTier } from '../../autopilot/routes-meta';
 import { dropsFromEvent } from '../../pokeidle/central';
 import { accountPlace, deathSide, isWipeDeath, type Dict, type WsWireEntry } from '../../pokeidle/protocol';
 import { SHINY_PAIR_MS, type MeasurementEvent, type UseFamily } from './events';
@@ -45,6 +45,8 @@ export function batchFromWire(entry: Readonly<WsWireEntry>): FarmRawBatch {
 }
 
 export class FarmNormalizer {
+  constructor(private readonly isOutlandHunt?: (slug: string) => boolean) {}
+
   private generation: number | null = null;
   private slug: string | null = null;
   private area: FarmArea | null = null;
@@ -101,14 +103,15 @@ export class FarmNormalizer {
 
   private arrive(slug: string, origin: 'echo' | 'state' | 'welcome', base: () => FarmEventBase, out: MeasurementEvent[]): void {
     this.slug = slug;
-    if (!hunting(this.area)) this.area = /^outland/i.test(slug) ? 'outland' : 'hunt';
+    if (this.isOutlandHunt?.(slug) || /^outland/i.test(slug)) this.area = 'outland';
+    else this.area = 'hunt';
     out.push({ ...base(), kind: 'arrival-confirmed', slug, origin });
   }
 
   private onState(e: Dict, delta: Dict, welcome: boolean, receivedAt: number, base: () => FarmEventBase, out: MeasurementEvent[]): void {
     const srv = fin(e.servidorAgora);
     if (srv !== null && srv > 0) this.skewMs = receivedAt - srv;
-    const ctx = readContext(e, receivedAt - this.skewMs, this.skewMs);
+    const ctx = readContext(e, receivedAt - this.skewMs, this.skewMs, this.isOutlandHunt);
     const sig = JSON.stringify(ctx);
     if (sig !== this.ctxSig) {
       this.ctxSig = sig;
@@ -232,10 +235,15 @@ function drops(ev: Dict): { itemId: number; qty: number; by: 'event' }[] {
  * Contexto que separa leituras: indivíduo em campo, equipe, boosts ativos, evento, sazonal e automação.
  * Só entra a chave cujo campo veio no estado. Horário de expiração vai em relógio local (servidor + skew).
  */
-export function readContext(e: Dict, serverNow: number, skewMs: number): Partial2 {
+export function readContext(e: Dict, serverNow: number, skewMs: number, isOutlandHunt?: (slug: string) => boolean): Partial2 {
   const ctx: Partial2 = {};
   if ('huntSlug' in e) ctx.slug = str(e.huntSlug);
   if ('noCentro' in e || 'safari' in e || 'torre' in e || 'boss' in e || 'huntSlug' in e) ctx.area = areaOf(accountPlace(e, null));
+  if (ctx.area === 'hunt' && ctx.slug && isOutlandHunt?.(ctx.slug)) ctx.area = 'outland';
+  if (ctx.area === 'hunt') ctx.tier = null;
+  if (ctx.area === 'outland' && typeof e.outlandTier === 'number' && knownOutlandTier(e.outlandTier)) {
+    ctx.tier = { current: e.outlandTier, allowedMax: null, nextLevel: null, multiplier: null, source: 'state', baseKnown: false };
+  }
   if ('level' in e) ctx.trainerLevel = fin(e.level);
   if ('pokemons' in e || 'activeId' in e) {
     const list = (isObj(e.pokemons) ? Object.values(e.pokemons) : Array.isArray(e.pokemons) ? e.pokemons : []).filter(isObj);

@@ -38,10 +38,10 @@
   --border-default: rgb(252 252 252 / 0.09);
   --border-strong: rgb(252 252 252 / 0.16);
   --border-active: rgb(252 252 252 / 0.28);
-  /* contraste medido: mute >= 4.5 até surface (#292929); dim só sobre main/sidebar/panel */
+  /* contraste medido: mute >= 4.5 até hover (#333333); dim só sobre main/sidebar/panel */
   --text-primary: #fcfcfc;
   --text-secondary: #adadad;
-  --text-muted: #919191;
+  --text-muted: #9e9e9e;
   --text-dim: #8a8a8a;
   color-scheme: dark;
 

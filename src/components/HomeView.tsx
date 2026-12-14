@@ -1,4 +1,4 @@
-import { Bell, ChevronRight, PictureInPicture2, Plus, Puzzle } from 'lucide-react';
+import { Backpack, Bell, ChevronRight, PictureInPicture2, Plus, Puzzle } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import type { LivePlatform, NavSection, ProcessCategory, Snapshot } from '../../shared/types';
 import { CATEGORIES, categoryBreakdown, ownerBreakdown } from '../../shared/monitor';
@@ -7,11 +7,10 @@ import { fmt, fmtDur } from '../lib/store';
 import { PlatformIcon, PokeIdleIcon } from './BrandIcons';
 import { AccountAvatar } from './AccountAvatar';
 import { AccountFarmCard } from './AccountFarmCard';
-import { LootFeed } from './LootFeed';
+import { DayHighlights } from './InventoryView';
 import { FarmGoalGroups } from './farm/HomeGoals';
+import { TeamPurchaseGoals } from './farm/TeamPurchaseGoals';
 import { openGameTab } from './AccountsView';
-import { ChevronDown } from 'lucide-react';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/shadcn/collapsible';
 import { Details, EmptyState } from './kit';
 import { Button } from './ui';
 import { activeExtensions, automationStop, isAutomating, fmtMem, fmtPct, isAccountOpen, systemExtras } from './shellData';
@@ -43,7 +42,7 @@ function platformToday(snap: Snapshot, p: LivePlatform) {
   };
 }
 
-const Dash = () => <span aria-hidden className="mb-2.5 mt-4 block h-[3px] w-6 rounded-full bg-mute" />;
+const Dash = () => <span aria-hidden className="block h-[3px] w-6 rounded-full bg-mute" />;
 
 /* ---------- Topo ---------- */
 
@@ -52,11 +51,11 @@ function StatCard({ icon, label, value, sub, onClick }: { icon: ReactNode; label
     <button
       type="button"
       onClick={onClick}
-      className="flex min-w-0 flex-col rounded-lg border border-line bg-card px-3.5 py-3 text-left transition-colors hover:border-line-strong hover:bg-raised"
+      className="grid min-w-0 grid-cols-[minmax(0,auto)_auto] justify-start items-center gap-x-2 rounded-md px-2 py-2 text-left transition-colors hover:bg-raised"
     >
       <span className="flex min-w-0 items-center gap-2 text-body text-ink-2"><span className="flex w-4 shrink-0 justify-center text-ink-2" aria-hidden>{icon}</span><span className="truncate">{label}</span></span>
-      {value == null ? <Dash /> : <span className="pa-stat mt-1.5 truncate text-2xl text-ink" title={value}>{value}</span>}
-      <span className="mt-1 truncate text-xs text-mute" title={sub}>{sub}</span>
+      {value == null ? <Dash /> : <span className="pa-stat truncate text-md text-ink" title={value}>{value}</span>}
+      <span className="col-span-2 truncate pl-6 text-xs text-mute" title={sub}>{sub}</span>
     </button>
   );
 }
@@ -134,8 +133,8 @@ function Hero({ snap, unread, onOpen, onAdd }: { snap: Snapshot; unread: number;
   const kk = platformToday(snap, 'kick');
   const pending = pendingItems(snap, onOpen);
   return (
-    <section className="@container rounded-xl border border-line bg-panel/60 p-5 @min-[40rem]:p-6">
-      <h1 className="pa-h2 text-ink">{heroTitle(snap, running)}</h1>
+    <section className="@container pt-1">
+      <h1 className="pa-h1 text-ink">{heroTitle(snap, running)}</h1>
       {snap.accounts.length > 0 && <p className="mt-1 text-body text-mute">
         {plural(connected, 'conta conectada', 'contas conectadas')} · {running} automatizando · {lives ? plural(lives, 'live tocando', 'lives tocando') : starting ? 'farming de lives iniciando…' : 'nenhuma live tocando'}
       </p>}
@@ -146,7 +145,7 @@ function Hero({ snap, unread, onOpen, onAdd }: { snap: Snapshot; unread: number;
           </EmptyState>
         </div>
       ) : <PendingStrip items={pending} />}
-      <div className="mt-5 grid grid-cols-2 gap-3 @min-[34rem]:grid-cols-3 @min-[48rem]:grid-cols-5">
+      <div className="mt-4 grid grid-cols-2 gap-x-1 rounded-lg border border-line bg-panel p-1 @min-[30rem]:grid-cols-3 @min-[42rem]:grid-cols-5">
         <StatCard icon={<PokeIdleIcon size={16} />} label="Contas" value={fmt(open)} sub={`de ${snap.accounts.length} ${open === 1 ? 'aberta' : 'abertas'}`} onClick={() => onOpen('accounts')} />
         <StatCard icon={<PlatformIcon platform="twitch" size={14} />} label="Twitch" value={tw.value} sub={tw.sub} onClick={() => onOpen('farming-twitch')} />
         <StatCard icon={<PlatformIcon platform="kick" size={12} />} label="Kick" value={kk.value} sub={kk.sub} onClick={() => onOpen('farming-kick')} />
@@ -177,12 +176,17 @@ function AccountsSummary({ snap, onOpen, onAdd }: { snap: Snapshot; onOpen: (s: 
     <Column
       title="Resumo das contas"
       right={
+        <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="inline-flex h-8 items-center gap-2 rounded-sm border border-line bg-strong px-3 text-body font-medium hover:bg-hover" onClick={() => onOpen('inventory')}>
+          <Backpack size={16} aria-hidden />Drops e mochila
+        </button>
         <button
           type="button"
           aria-pressed={on}
           onClick={() => window.pokeauto.ui.setFloatingReport(!on)}
-          className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border px-2.5 text-xs transition-colors ${on ? 'border-primary/60 bg-primary/10 text-brand' : 'border-line bg-strong text-ink-2 hover:bg-hover hover:text-ink'}`}
+          className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border px-2.5 text-xs transition-colors ${on ? 'border-primary/60 bg-primary/10 text-brand' : 'border-line bg-strong text-ink-2 hover:bg-hover hover:text-ink'}`}
         ><PictureInPicture2 size={13} aria-hidden />Relatório flutuante</button>
+        </div>
       }
     >
       {snap.accounts.length === 0 ? (
@@ -195,7 +199,7 @@ function AccountsSummary({ snap, onOpen, onAdd }: { snap: Snapshot; onOpen: (s: 
       ) : (
         <FarmGoalGroups accounts={snap.accounts}>
           {(members) => (
-            <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,21rem),1fr))]">
+            <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,19.5rem),1fr))]">
               {members.map((a) => (
                 <AccountFarmCard key={a.id} snap={snap} a={a} onOpen={() => { void window.pokeauto.accounts.select(a.id); onOpen('accounts'); }} />
               ))}
@@ -392,22 +396,17 @@ export function HomeView({ snap, unread, onOpen, onAdd }: {
   return (
     <div className="pa-page pb-10 pt-2">
       <Hero snap={snap} unread={unread} onOpen={onOpen} onAdd={onAdd} />
-      {/* como no design antigo: contas à esquerda, Monitor e Farming ao lado em janela larga; empilha quando estreita */}
-      <div className="@container mt-8">
+      {/* contas à esquerda; destaques e monitor, depois farming, ao lado em janela larga; empilha quando estreita */}
+      <div className="@container mt-6">
         <div className="grid items-start gap-x-6 gap-y-8 @min-[52rem]:grid-cols-2 @min-[88rem]:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-8 @min-[52rem]:col-span-2 @min-[88rem]:col-span-1">
             {snap.accounts.length > 0 && <AccountsSummary snap={snap} onOpen={onOpen} onAdd={onAdd} />}
-            {snap.accounts.length > 0 && (
-              <Collapsible className="group/loot">
-                <CollapsibleTrigger className="flex items-center gap-1.5 rounded-sm text-md font-semibold text-ink">
-                  <ChevronDown size={15} aria-hidden className="-rotate-90 text-mute transition-transform group-data-[state=open]/loot:rotate-0" />
-                  Capturas e drops
-                </CollapsibleTrigger>
-                <CollapsibleContent className="pt-3"><LootFeed snap={snap} multi={snap.accounts.length > 1} onOpenAutopilot={() => { openGameTab('autopilot'); onOpen('accounts'); }} /></CollapsibleContent>
-              </Collapsible>
-            )}
+            <TeamPurchaseGoals accounts={snap.accounts} />
           </div>
-          <Monitor snap={snap} />
+          <div className="flex min-w-0 flex-col gap-8">
+            {snap.accounts.length > 0 && <DayHighlights snap={snap} onMore={() => onOpen('inventory')} />}
+            <Monitor snap={snap} />
+          </div>
           <Farming snap={snap} onOpen={onOpen} />
         </div>
       </div>

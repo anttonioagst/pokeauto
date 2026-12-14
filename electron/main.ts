@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { startAgentControl } from './agent-control';
+import { ClaudeRmt, isAnthropicKey } from './autopilot/claude-rmt';
 import crypto from 'node:crypto';
 import { BrowserWindow, WebContentsView, app, dialog, ipcMain, net, powerSaveBlocker, safeStorage, session, shell } from 'electron';
 import {
@@ -18,6 +20,7 @@ import { openVoteWindow } from './vote';
 import { HUNT_SLUG_RE } from './pokeidle/hunt';
 import os from 'node:os';
 import { AccountRuntime, type RuntimeHost } from './runtime';
+import { simulateTeamPurchase } from './autopilot/team-purchases';
 import { checkResetArgs } from './farm/integration';
 import { externalUrlFor, isAppPermissionAllowed, isGamePermissionAllowed, isTrustedUrl } from './security';
 import { CACHE_CHECK_MS, trimCaches } from './cache-guard';
@@ -26,7 +29,7 @@ import { StatePusher } from './state-push';
 import { createErrorLogger } from './crash-log';
 import { AUTH_PARTITION } from './lives/auth';
 import { VOTE_PARTITION } from './vote-rules';
-import { publicConfig, SecretUnavailable, sessionCodec, Store } from './store';
+import { publicConfig, SecretUnavailable, sessionCodec, Store, writeJsonAtomic } from './store';
 import { installActivity } from './activity-log';
 import { fetchGameJson, installAssetProtocol, registerAssetScheme } from './assets';
 import { captureCaps } from './automation/capture-stage';
@@ -143,7 +146,12 @@ async function loadCaptureCaps(): Promise<void> {
  */
 const accountsWriter = new DebouncedWriter(() => store.saveAccounts([...runtimes.values()].map((r) => r.record)), 1_500);
 
+let claudeRmt: ClaudeRmt | null = null;
 const host: RuntimeHost = {
+  saveGameCatalog: (accountId, data) => {
+    try { writeJsonAtomic(path.join(app.getPath('userData'), 'data', 'game-catalog', accountId.replace(/[^\w-]/g, '') + '.json'), data); } catch { /* auxiliar */ }
+  },
+  adviseRmt: (evidence, now) => claudeRmt ? claudeRmt.advise(evidence, now) : null,
   persist: () => accountsWriter.schedule(),
   persistNow: () => accountsWriter.now(),
   createView,
@@ -173,8 +181,27 @@ const host: RuntimeHost = {
 
 // ---------- estado para o renderer ----------
 function snapshot(): Snapshot {
+  const accounts = [...runtimes.values()].map(runtime => runtime.toView());
+  if (accounts.length > 1 && accounts.some(account => account.purchaseGoal?.goal?.state === 'active')) {
+    const team = accounts.map(account => {
+      const runtime = runtimes.get(account.id);
+      return {
+        id: account.id,
+        nick: account.nick,
+        gold: account.bag?.gold ?? null,
+        availableGold: account.purchaseGoal?.availableGold ?? runtime?.teamPurchaseBudget() ?? null,
+        purchase: account.purchaseGoal,
+        prices: account.farm?.stale || account.bag == null ? [] : account.farm?.prices ?? [],
+        market: (ids: ReadonlySet<number>) => runtime?.teamMarketStock(ids) ?? null,
+      };
+    });
+    const now = Date.now();
+    for (const account of team) {
+      if (account.purchase?.goal?.state === 'active') account.purchase.team = simulateTeamPurchase(account, team, now);
+    }
+  }
   return {
-    accounts: [...runtimes.values()].map((r) => r.toView()),
+    accounts,
     archivedAccounts: archived.map((a) => ({ id: a.id, label: a.label, nick: a.nick, archivedAt: a.archivedAt })),
     selectedId,
     config: publicConfig(config),
@@ -259,6 +286,63 @@ function loadBaseItems(file: string): void {
       store.logEvent('catalog', { items: items.length });
     })
     .catch(() => undefined);
+}
+
+function selectAccountHunt(id: string, slug: string) {
+  const rt = runtimes.get(id);
+  if (!rt) return { ok: false, error: 'Conta não encontrada' };
+  if (typeof slug !== 'string' || !slug) return { ok: false, error: 'Hunt inválida' };
+  const clean = slug.trim().toLowerCase();
+  if (!HUNT_SLUG_RE.test(clean)) return { ok: false, error: 'Hunt inválida' };
+  if (rt.record.mode === 'light' && !rt.client?.isOnline) return { ok: false, error: 'Conta em Modo Leve ainda conectando; tente em instantes' };
+  const r = rt.selectHunt(clean);
+  emit();
+  return r;
+}
+
+let stopAgentControl: (() => void) | undefined;
+
+function dispatchAgentRequest(request: unknown) {
+  if (!request || typeof request !== 'object' || Array.isArray(request)) {
+    return { ok: false, error: 'invalid-request' };
+  }
+  const { method, accountId, slug } = request as Record<string, unknown>;
+  if (method === 'accounts.list') {
+    return { ok: true, accounts: [...runtimes.values()].map(rt => ({ id: rt.record.id, label: rt.record.label })) };
+  }
+  if (method !== 'account.read' && method !== 'hunt.select' && method !== 'route.manual') {
+    return { ok: false, error: 'unknown-method' };
+  }
+  const rt = typeof accountId === 'string' ? runtimes.get(accountId) : undefined;
+  if (!rt) return { ok: false, error: 'unknown-account' };
+  if (method === 'route.manual') {
+    rt.setAutopilot({ mode: 'manual' });
+    emit();
+    return { ok: true, mode: rt.record.autopilot.mode };
+  }
+  const account = rt.toView();
+  if (method === 'account.read') {
+    return {
+      ok: true, id: account.id, label: account.label, level: account.level, status: account.status,
+      mode: account.mode, routeMode: account.autopilot.mode, hunt: account.huntSlug, huntSwitch: account.huntSwitch,
+      hunts: account.hunts.filter(hunt => hunt.minLevel <= account.level),
+      team: account.bag?.team ?? null, balls: account.bag?.balls ?? null,
+      starterAo2: account.bag?.starterProgress ?? null,
+      captures: account.recentCaptures?.slice(0, 15).map(capture => ({
+        id: capture.pokemonId, speciesId: capture.speciesId, name: capture.name, level: capture.level,
+        shiny: capture.shiny, potency: capture.potencia, quality: capture.quality, ivs: capture.ivs,
+        grade: capture.grade, timestamp: capture.ts,
+      })) ?? [],
+    };
+  }
+  if (account.mode !== 'light' || account.autopilot.mode !== 'manual') {
+    return { ok: false, error: 'route-requires-light-and-manual' };
+  }
+  const clean = typeof slug === 'string' ? slug.trim().toLowerCase() : '';
+  if (!account.hunts.some(hunt => hunt.slug === clean && hunt.minLevel <= account.level)) {
+    return { ok: false, error: 'hunt-unavailable' };
+  }
+  return selectAccountHunt(account.id, clean);
 }
 
 function registerIpc(): void {
@@ -351,17 +435,7 @@ function registerIpc(): void {
   });
   handle('accounts:reload', (_e, id: string) => runtimes.get(id)?.reloadView());
   handle('accounts:reconnect', (_e, id: string) => runtimes.get(id)?.reconnect());
-  handle('accounts:selectHunt', (_e, id: string, slug: string) => {
-    const rt = runtimes.get(id);
-    if (!rt) return { ok: false, error: 'Conta não encontrada' };
-    if (typeof slug !== 'string' || !slug) return { ok: false, error: 'Hunt inválida' };
-    const clean = slug.trim().toLowerCase();
-    if (!HUNT_SLUG_RE.test(clean)) return { ok: false, error: 'Hunt inválida' };
-    if (rt.record.mode === 'light' && !rt.client?.isOnline) return { ok: false, error: 'Conta em Modo Leve ainda conectando; tente em instantes' };
-    const r = rt.selectHunt(clean);
-    emit();
-    return r;
-  });
+  handle('accounts:selectHunt', (_e, id: string, slug: string) => selectAccountHunt(id, slug));
   handle('accounts:cancelHunt', (_e, id: string) => {
     const rt = runtimes.get(id);
     if (!rt) return;
@@ -418,7 +492,9 @@ function registerIpc(): void {
   handle('market:set', (_e, id: string, patch: Partial<MarketConfig>) => {
     const rt = runtimes.get(id);
     if (!rt || !patch || typeof patch !== 'object') return;
-    rt.record.market = normalizeMarket({ ...normalizeMarket(rt.record.market), ...patch });
+    const current = normalizeMarket(rt.record.market);
+    if (patch.saleReserves && current.enabled && !current.dryRun) throw new Error('Pause os anúncios reais antes de mudar a reserva.');
+    rt.record.market = normalizeMarket({ ...current, ...patch, saleReserves: { ...current.saleReserves, ...patch.saleReserves } });
     host.persist();
     emit();
   });
@@ -478,6 +554,13 @@ function registerIpc(): void {
     const args = checkResetArgs(id, expectedVisitId, (x) => runtimes.has(x));
     if (!('id' in args)) return args;
     const result = runtimes.get(args.id)!.resetMeasurement(args.visitId);
+    if (result.ok) emit();
+    return result;
+  });
+  handle('autopilot:setPurchaseGoal', (_e, id: unknown, goal: unknown) => {
+    const rt = typeof id === 'string' ? runtimes.get(id) : undefined;
+    if (!rt) return { ok: false, message: 'Conta indisponível.' };
+    const result = rt.setPurchaseGoal(goal);
     if (result.ok) emit();
     return result;
   });
@@ -651,7 +734,11 @@ process.on('uncaughtException', (err) => { if (logMainError) logMainError('uncau
 process.on('unhandledRejection', (err) => { if (logMainError) logMainError('unhandledRejection', err); else console.error(err); });
 
 // Nenhum conteúdo do app usa <webview>; barrar fecha uma porta para página de terceiros embutir outra com outras preferências.
-app.on('web-contents-created', (_e, wc) => { wc.on('will-attach-webview', (ev) => ev.preventDefault()); });
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-attach-webview', (ev) => ev.preventDefault());
+  // A live player page (Twitch/Kick) can register beforeunload; while quitting, that would cancel the app quit.
+  wc.on('will-prevent-unload', (ev) => { if (quitting) ev.preventDefault(); });
+});
 
 /** Cache HTTP e de código das partições (players de live chegam a GB): mede e limpa o que passou do limite. */
 async function trimPartitionCaches(): Promise<void> {
@@ -669,11 +756,29 @@ async function trimPartitionCaches(): Promise<void> {
 
 // Uma instância só: duas cópias abririam as mesmas contas e brigariam pela sessão do jogo.
 registerAssetScheme();
-const singleInstance = app.requestSingleInstanceLock();
+const importRmtKey = process.argv.includes('--import-rmt-key');
+const singleInstance = importRmtKey || app.requestSingleInstanceLock();
 if (!singleInstance) app.quit();
 app.on('second-instance', () => { if (app.isReady()) showMainWindow(); });
 
 void app.whenReady().then(() => {
+  const rmtKeyPath = path.join(app.getPath('userData'), 'data', 'anthropic-rmt.enc');
+  if (importRmtKey) {
+    try {
+      const key = fs.readFileSync(0, 'utf8').trim();
+      if (!isAnthropicKey(key) || !safeStorage.isEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
+        app.exit(1);
+        return;
+      }
+      fs.mkdirSync(path.dirname(rmtKeyPath), { recursive: true });
+      const temp = rmtKeyPath + '.' + crypto.randomUUID();
+      fs.writeFileSync(temp, safeStorage.encryptString(key), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, rmtKeyPath);
+      app.exit(0);
+    } catch { app.exit(1); }
+    return;
+  }
   if (!singleInstance) return; // a cópia recusada sai sem abrir janela nem tocar nos arquivos
   // Interface do app (sessão padrão): o Electron aprovaria qualquer permissão pedida.
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(isAppPermissionAllowed(perm)));
@@ -687,6 +792,14 @@ void app.whenReady().then(() => {
     records = store.loadAccounts();
     if (records.length > MAX_ACCOUNTS) throw new Error('Limite de contas excedido');
     config = store.loadConfig();
+    try {
+      if (safeStorage.isEncryptionAvailable() && fs.existsSync(rmtKeyPath)) {
+        const key = safeStorage.decryptString(fs.readFileSync(rmtKeyPath));
+        if (isAnthropicKey(key)) claudeRmt = new ClaudeRmt(key);
+      }
+    } catch {
+      store.logEvent('rmt_ai_key_unavailable', {});
+    }
   } catch (error) {
     dialog.showErrorBox('PokeAuto • Dados indisponíveis', error instanceof SecretUnavailable
       ? error.message : 'Verifique o acesso à pasta de dados e restaure uma cópia válida antes de reiniciar.');
@@ -705,6 +818,10 @@ void app.whenReady().then(() => {
     livesCap: () => clampLivesCap(config.performance.maxLivesPerPlatform),
   });
   registerIpc();
+  if (process.env.POKEAUTO_AGENT_DIR) {
+    try { stopAgentControl = startAgentControl(process.env.POKEAUTO_AGENT_DIR, dispatchAgentRequest); }
+    catch (error) { console.error('Could not enable local agent control:', error); }
+  }
   installAssetProtocol(path.join(app.getPath('userData'), 'asset-cache'));
   loadBaseItems(path.join(app.getPath('userData'), 'data', 'items-base.json'));
   void loadCaptureCaps().catch(() => {});
@@ -768,4 +885,4 @@ void app.whenReady().then(() => {
 
 app.on('will-quit', () => { for (const rt of runtimes.values()) rt.flushFarm(); accountsWriter.flush(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { quitting = true; for (const rt of runtimes.values()) { rt.stopClient(); rt.flushFarm(); } accountsWriter.flush(); lives?.flush(); lives?.shutdown(); });
+app.on('before-quit', () => { stopAgentControl?.(); quitting = true; for (const rt of runtimes.values()) { rt.stopClient(); rt.flushFarm(); } accountsWriter.flush(); lives?.flush(); lives?.shutdown(); });

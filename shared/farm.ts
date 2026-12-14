@@ -660,6 +660,8 @@ export interface RankRoutesInput {
 export type RankRoutes = (input: RankRoutesInput) => RouteDecision;
 /** Dependência opcional do engine: leituras compatíveis fornecidas por F6. null = sem leitura. */
 export interface FarmReadingsForEngine {
+  liveVisit?(): FarmCurrent | null;
+  previousVisits?(): readonly FarmSegment[];
   current(slug: string): Pick<FarmCurrent, 'xpPerHour' | 'netXpPerHour' | 'goldPerHour' | 'netGoldPerHour' | 'killsPerHour' | 'shortSample'> | null;
 }
 

@@ -88,7 +88,7 @@ export function playerUrl(ch: Pick<LiveChannel, 'platform' | 'slug'>): string {
 }
 
 /**
- * Semente dos canais oficiais (publicados pelo jogo). Vale só até o jogo mandar a lista
+ * Semente dos canais oficiais (vistos no Hubzy em 2026-12-11). Vale só até o jogo mandar a lista
  * de verdade (`estado.*.oficiais`), que substitui e fica salva em disco.
  */
 export const OFFICIAL_SEED: Record<LivePlatform, string[]> = {
@@ -1244,6 +1244,7 @@ export class LiveFarmer {
       bonusUntil: this.game[platform]?.linked ? { ...this.game[platform]!.bonus } : null,
       rewardAccount: this.rewardAccount[platform],
       notes: this.notes[platform].map((n) => ({ ...n })),
+      verificationRequired: this.redeemPaused[platform] === OFFICIAL_ACTION,
       redeemPausedReason: this.redeemPaused[platform],
       slots: this.slotView[platform].map((s) => ({ ...s })),
     };

@@ -29,6 +29,16 @@ export function spendingWarning(account: AccountView, change: Change): string | 
       return 'A inscrição automática pode consumir 1 Boss Token por edição do Raid.';
     }
   } else {
+    if (change.kind === 'Rotom Sniper') {
+      const before = account.automation.sniper;
+      const after = { ...before, ...change.patch };
+      if (after.autoUpgrades && !after.dryRun && after.enabled && (!before.autoUpgrades || before.dryRun || !before.enabled ||
+          before.dailyGoldCap < after.dailyGoldCap || before.minGoldReserve > after.minGoldReserve)) {
+        return 'O Sniper pode comprar fragmentos de bicicleta e chave mesmo com o Mercado em simulação. Até ' +
+          fmt(Math.min(200000, after.dailyGoldCap, account.market.maxSpendPerDay)) + ' Gold por dia para melhorias. Reserva mínima de ' +
+          fmt(Math.max(100000, after.minGoldReserve, account.market.minGoldReserve)) + ' Gold. Os alvos manuais do Sniper também usam dinheiro do jogo.';
+      }
+    }
     const current = change.kind === 'Mercado' ? account.market : account.automation.sniper;
     const next = { ...current, ...change.patch };
     if (!next.dryRun && (current.dryRun || (next.enabled && !current.enabled))) {
@@ -234,7 +244,7 @@ function MarketCard({ account }: { account: AccountView }) {
       <div className="divide-y divide-line">
         <Toggle label="Ativar mercado inteligente" description="Vende drops pelo preço das vendas reais (Tabela de preços e média vendida do jogo) e repõe suprimentos, sempre com trava anti-prejuízo." checked={m.enabled} onChange={(v) => set({ enabled: v })} />
         <div>
-          <Toggle label="Modo simulação (não envia ordens reais)" description="Nada vai para o jogo: o histórico mostra o que seria anunciado ou comprado, marcado como [simulação]." checked={m.dryRun} onChange={(v) => set({ dryRun: v })} />
+          <Toggle label="Simular anúncios e reposição" description="Esta opção vale para o Mercado. O Rotom Sniper tem controle próprio de compras." checked={m.dryRun} onChange={(v) => set({ dryRun: v })} />
           {!m.dryRun && <Warn>Simulação desligada: anúncios e compras reais vão para o jogo e não podem ser desfeitos.</Warn>}
         </div>
         <Toggle label="Vender drops pelo preço das vendas reais" checked={m.autoSellDrops} onChange={(v) => set({ autoSellDrops: v })} />
@@ -272,6 +282,7 @@ function SniperCard({ account }: { account: AccountView }) {
     <Card title={`Rotom Sniper de ${account.label}`} right={<Tip label="Como o Sniper compra">Usa a compra em lote do próprio mercado: o jogo nunca cobra acima do preço máximo nem do total combinado. Se a conta pedir 2FA para comprar, o Sniper para na primeira tentativa.</Tip>}>
       <p className="mb-2 text-xs text-ink-2">{a.status.sniper}</p>
       <div className="divide-y divide-line">
+        <Toggle label="Comprar fragmentos para a primeira bicicleta e casa" description="A partir do nível 150, compra só o lote que falta. Até 200 mil Gold por dia e reserva mínima de 100 mil. Respeita limites menores de gasto e reservas maiores. O Sniper controla estas compras independentemente da simulação do Mercado." checked={!!c.autoUpgrades} onChange={(v) => set({ autoUpgrades: v })} />
         <Toggle label="Ativar o Rotom Sniper" description="Consulta o mercado de tempos em tempos e compra quando o preço fica abaixo do seu teto." checked={c.enabled} onChange={(v) => set({ enabled: v })} />
         <div>
           <Toggle label="Modo simulação (não compra de verdade)" description="Registra o que compraria, marcado como [simulação]." checked={c.dryRun} onChange={(v) => set({ dryRun: v })} />

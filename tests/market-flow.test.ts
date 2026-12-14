@@ -38,7 +38,7 @@ function setup(market: Partial<AccountRecord['market']> = {}) {
   const record: AccountRecord = {
     id: 'a1', label: 'Ash', mode: 'light', active: true, autopilot: structuredClone(DEFAULT_AUTOPILOT), createdAt: 1,
     nick: 'ash', token: 'tok', dispositivo: 'dev',
-    market: { enabled: true, dryRun: true, discountPct: 2, minSamples: 3, minProfitPct: 5, minGoldReserve: 0, maxSpendPerRun: 0, autoSellDrops: true, autoRestockSupplies: false, maxListingsPerDay: 10, maxSpendPerDay: 0, ...market },
+    market: { enabled: true, dryRun: true, discountPct: 2, minSamples: 3, minProfitPct: 5, minGoldReserve: 0, maxSpendPerRun: 0, autoSellDrops: true, autoRestockSupplies: false, maxListingsPerDay: 10, maxSpendPerDay: 0, saleReserves: { 10: 0, 11: 0 }, ...market },
   };
   sent.length = 0;
   const rt = new AccountRuntime(record, host as never);
@@ -112,4 +112,14 @@ describe('Mercado no Modo Leve', () => {
     expect(t.msgs('market.item').length + t.msgs('market.historicoGlobal').length + t.msgs('market.medias').length).toBeLessThanOrEqual(5);
     expect(t.msgs('market.historicoGlobal').map((m) => m.busca)).toEqual(['Fire Stone']);
   });
+});
+
+it('protects build materials until a reserve is set and respects locked stock', async () => {
+  const { pickMarketDrops } = await import('../electron/market/planner');
+  const state = { items: { 40: 12 }, automation: { itensPresos: { 40: 6 } } };
+  const catalog = [{ id: '40', name: 'Earth Stone', category: 'stone', npcPrice: 0 }];
+  const tradable = new Set(['40']);
+  expect(pickMarketDrops(state, catalog, { limit: 1, tradable, reserves: {} })).toEqual([]);
+  expect(pickMarketDrops(state, catalog, { limit: 1, tradable, reserves: { 40: 8 } })[0]?.qty).toBe(4);
+  expect(pickMarketDrops(state, catalog, { limit: 1, tradable, reserves: { 40: 0 } })[0]?.qty).toBe(6);
 });

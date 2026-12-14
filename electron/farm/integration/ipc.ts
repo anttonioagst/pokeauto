@@ -78,6 +78,8 @@ export function mergeAutopilotPatch(cur: AutopilotConfig, patch: unknown): { nex
     const n = num(patch[k], min, max);
     if (n !== undefined) (next as unknown as Obj)[k] = n;
   }
+  const rmt = bool(patch.strategicRmt);
+  if (rmt !== undefined) next.strategicRmt = rmt;
   if ('objective' in patch && normalizeObjectiveValue(patch.objective) === patch.objective) next.objective = patch.objective as AutopilotConfig['objective'];
   if ('shinyTargetId' in patch) {
     const t = patch.shinyTargetId === null ? null : normalizeShinyTargetId(patch.shinyTargetId);

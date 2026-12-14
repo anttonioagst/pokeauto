@@ -48,7 +48,12 @@ export class SpendLedger {
     if (d.shopIntent) throw new Error('Compra pendente');
     const shopIntent = { ...intent, day: d.day };
     this.set({ ...d, shopIntent, economyGold: (d.economyGold ?? 0) + intent.p.cost });
-    this.flush?.();
+    try {
+      this.flush?.();
+    } catch (error) {
+      this.set(d);
+      throw error;
+    }
     return shopIntent;
   }
 

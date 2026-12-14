@@ -169,12 +169,12 @@ describe('LiveFarmer', () => {
     f.sync([estado({ vinculado: false })]);
     expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }))).toMatchObject({ action: 'skip', reason: expect.stringMatching(/vinculada/) });
     // só uma conta do PokeIdle tem o vínculo: ela recebe os prêmios, mesmo com outra conta aberta antes
-    f.sync([estado({ vinculado: false }), estado({ login: 'eu', bonus: { xp: now() + 30 * 60_000 } })], ['Main', 'treinador-demo']);
-    expect(f.rewardAccount.twitch).toBe('treinador-demo');
+    f.sync([estado({ vinculado: false }), estado({ login: 'eu', bonus: { xp: now() + 30 * 60_000 } })], ['Main', 'trainer_main']);
+    expect(f.rewardAccount.twitch).toBe('trainer_main');
     expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }), 'eu')).toMatchObject({ action: 'skip', reason: expect.stringMatching(/ativo até/) });
     // a conta vinculada saiu do Modo Leve: não resgata pela outra e diz para onde vão os prêmios
     f.sync([estado({ vinculado: false })], ['Main']);
-    expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }), 'eu')).toMatchObject({ action: 'skip', reason: expect.stringMatching(/vão para treinador-demo/) });
+    expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }), 'eu')).toMatchObject({ action: 'skip', reason: expect.stringMatching(/vão para trainer_main/) });
     f.sync([estado({ login: 'eu', bonus: { xp: now() + 30 * 60_000 } })]);
     expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }), 'eu')).toMatchObject({ action: 'skip', reason: expect.stringMatching(/ativo até/) });
     expect(f.nextRedeem('twitch', pcfg({ redeemReward: 'xp' }), 'outra')).toMatchObject({ action: 'skip', reason: expect.stringMatching(/conta errada/) });
@@ -755,4 +755,14 @@ describe('Store: canais que não creditam', () => {
     ]));
     expect(st.loadNoCredit()).toEqual([{ platform: 'twitch', slug: 'a1', until: 123, strikes: 2 }]);
   });
+});
+
+it('keeps the Twitch verification notice independent of Kick until explicit resume', () => {
+  const { f } = setup();
+  const platforms = () => f.view({ twitch: pcfg(), kick: pcfg() }).platforms;
+  f.pauseForIntegrity('twitch');
+  expect(platforms().twitch.verificationRequired).toBe(true);
+  expect(platforms().kick.verificationRequired).toBe(false);
+  f.resumeRedeem('twitch');
+  expect(platforms().twitch.verificationRequired).toBe(false);
 });

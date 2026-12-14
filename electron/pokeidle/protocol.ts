@@ -32,6 +32,14 @@ export interface Catalogs {
   /** welcome.multHpSelvagem / multDanoSelvagem: HP e dano dos selvagens (×5 e ×1,8 na v1.540). */
   multHpSelvagem?: unknown;
   multDanoSelvagem?: unknown;
+  /** welcome.bossesCatalogo / bossesJogaveis: bosses, nível mínimo, entrada e recompensas (só leitura). */
+  bossesCatalogo?: unknown;
+  bossesJogaveis?: unknown;
+  /** welcome.tiposBoost: boosts que existem (preço sai de lojaProdutos, em diamante). */
+  tiposBoost?: unknown;
+  /** welcome.chanceShiny / chanceBossToken: chances base do jogo. */
+  chanceShiny?: unknown;
+  chanceBossToken?: unknown;
 }
 
 export const emptyEstado = (): EstadoState => ({ pokemons: {}, dex: {} });

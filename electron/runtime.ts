@@ -1,3 +1,8 @@
+import { rmtFieldEvidence } from './autopilot/rmt-field-evidence';
+import { readStarterKills, StarterProgressTracker } from './automation/starter-progress';
+import { upgradeGoals } from './autopilot/upgrade-goals';
+import { randomUUID } from 'node:crypto';
+import { parsePurchaseGoal, type PurchaseGoal, type PurchaseGoalResult, type PurchaseGoalView } from '../shared/purchase-goal';
 import { EventEmitter } from 'node:events';
 import type { WebContentsView } from 'electron';
 import {
@@ -12,13 +17,17 @@ import {
 import { AutopilotEngine, WIPE_DEDUP_MS, naPracaDoCentro } from './autopilot/engine';
 import { STALL_QUARANTINE_MS, StallGuard } from './autopilot/stall';
 import { PendingCaptureGrades, enrichCaptureEvents } from './pokeidle/capture-full';
+import { goldLotQuote } from './market/goal-quote';
+import { boss300Penalty, type RmtAdvice, type RmtEvidence } from './autopilot/claude-rmt';
+import { RmtPlanner } from './autopilot/rmt-planner';
+import { chooseStrategicGoal } from './autopilot/strategic-goal';
 import { MARKET_OVERLAY_JS } from './market/inject';
 import { LiquidityRadar, backtestItemPrice, parseItemSales } from './market/liquidity';
 import { ActionGate, isSecurityError, tfaRequestReason } from './automation/gate';
 import { SpendLedger } from './automation/ledger';
 import { RoutineRunner } from './automation/routines';
-import { RotomSniper } from './automation/sniper';
-import { EconomyManager, METER_MIN_MS, resolveEconomy } from './automation/economy';
+import { RotomSniper, parseQuote, planSnipe } from './automation/sniper';
+import { EconomyManager, METER_MIN_MS, resolveEconomy, type Purchase } from './automation/economy';
 import { ProgressionRunner } from './automation/progression';
 import type { RedeemGoal } from './lives/redeem-brain';
 import { normalizeHunts, playerLevel } from './autopilot/routes-meta';
@@ -27,6 +36,7 @@ import { PokeIdleClient } from './pokeidle/ws-client';
 import { itemCatalog } from './pokeidle/item-base';
 import { readTrainerCard, readTrainerLook, sameLook } from './pokeidle/trainer';
 import { raidDaVez } from './automation/game-rules';
+import { FieldCounter, readFieldLog } from './automation/field-kills';
 import { readBag } from './automation/bag';
 import { capturedSpecies, parseHuntCatalog, type HuntEntry } from './automation/pokedex';
 import { currentTopCatch, recordTopCatch, topCatchMessage, topCatchView } from './automation/topcatch';
@@ -38,7 +48,7 @@ import {
   coverageNote, normalizeCaptures, normalizeDrops, pushCapture, pushDrops, readTrainerProfile, readWallet,
 } from './pokeidle/central';
 import { OUTLAND_POKE_MIN } from './automation/pokedex';
-import { parseShop } from './automation/shop';
+import { parseShop, type ShopEntry } from './automation/shop';
 import type { Currency, FarmHistoryV1, PriceEvidence, PriceEvidenceFn, ResetMeasurementResult } from '../shared/farm';
 import { normalizeFarmObjective } from './autopilot/farm-policy';
 import { makePriceEvidenceFn } from './market/farm-price';
@@ -86,6 +96,7 @@ interface MarketPending {
 const findCaptureSpecies = (pk: Dict) => speciesCatalog.find(pk.speciesId, pk.nome);
 
 export interface RuntimeHost {
+  adviseRmt?(evidence: RmtEvidence, now: number): Promise<RmtAdvice | null> | null;
   /** Pede gravação do accounts.json (agrupada em ~1,5 s). */
   persist(): void;
   /** Grava na hora (token renovado). Sem ele, cai no persist(). */
@@ -107,6 +118,8 @@ export interface RuntimeHost {
   log(type: string, data?: Record<string, unknown>): void;
   /** Degrau de captura da espécie (catálogo público do jogo); null = ainda não carregado. */
   captureCap?(pokeId: number): number | null;
+  /** Guarda o catálogo do jogo (bosses, boosts, loja) para consulta antes de qualquer decisão. Só leitura. */
+  saveGameCatalog?(accountId: string, data: Record<string, unknown>): void;
 }
 
 interface ExtractedSession { dispositivo: string | null; found: { sessionKey: string; nick: string; token: string } | null }
@@ -181,6 +194,16 @@ export class AccountRuntime extends EventEmitter {
   /** Relógio local − servidor (de estado.servidorAgora). */
   private serverSkew = 0;
   readonly hunt: HuntSwitcher;
+  private goalCatalog: {
+    catalogs: Catalogs;
+    shop: ShopEntry[];
+    options: PurchaseGoalView['options'];
+    marketOptions: PurchaseGoalView['marketOptions'];
+    marketItems: Map<number, CatalogItem>;
+    marketRules: ReturnType<typeof parseMarketRules>;
+  } | null = null;
+  private goalAsks = new Map<number, { seq?: number; retry?: boolean; id: string; generation: number; at: number }>();
+  private goalQuotes = new Map<string, { generation: number; at: number; cost: number | null }>();
   private marketReads: { generation: number; expires: number; msg: Dict; sent(at: number): void }[] = [];
   private marketNextAt = 0;
   private marketPending = new Map<string, MarketPending>();
@@ -204,6 +227,13 @@ export class AccountRuntime extends EventEmitter {
   /** Central do PokeIdle: vendas de pokémon por espécie (preço das capturas). */
   readonly pokemonPrices = new PokemonPriceBook();
   private centralDirty = false;
+  private readonly rmtPlanner = new RmtPlanner();
+  private rmtDecision: ReturnType<RmtPlanner['decide']> | null = null;
+  private nextRmtReview = 0;
+  private nextClaudeRmtReview = 0;
+  private rmtAdvice: { plan: RmtAdvice; expires: number } | null = null;
+  private rmtEpoch = 0;
+  private orbItemAsk: { at: number; seq: number } | null = null;
   private centralSavedAt = 0;
   private centralSnapAt = 0;
   private centralMediasAt = 0;
@@ -276,6 +306,11 @@ export class AccountRuntime extends EventEmitter {
     const hunts = huntCache();
     if (record.huntMemory) record.huntMemory = normalizeMemory(record.huntMemory);
     if (record.recentCaptures) record.recentCaptures = normalizeCaptures(record.recentCaptures);
+    if (record.fieldLog) record.fieldLog = readFieldLog(record.fieldLog, this.clock());
+    if (record.recentShinySightings) {
+      record.recentShinySightings = (Array.isArray(record.recentShinySightings) ? record.recentShinySightings : [])
+        .filter(s => s && Number.isSafeInteger(s.ts) && s.ts > 0 && Number.isSafeInteger(s.count) && s.count > 0).slice(0, 50);
+    }
     if (record.recentDrops) record.recentDrops = normalizeDrops(record.recentDrops);
     this.brain = new HuntBrain({
       input: () => buildBrainInput({
@@ -290,7 +325,7 @@ export class AccountRuntime extends EventEmitter {
     this.engine = new AutopilotEngine(
       {
         send: (m) => this.gate.send(m, 'engine').ok,
-        now: () => Date.now(),
+        now: () => this.clock(),
         getEstado: () => this.estado,
         getCatalogs: () => this.catalogs,
         get metrics() { return rt.metrics; }, // startClient() troca a instância
@@ -340,6 +375,23 @@ export class AccountRuntime extends EventEmitter {
       now: () => this.clock(),
       config: () => normalizeSniper(this.record.sniper),
       send: (m) => this.gate.send(m, 'sniper'),
+      goalLimit: id => this.lotLimit(id),
+      reserveGoal: (id, amount) => {
+        const { goal } = this.currentPurchase();
+        if (!goal || goal.id !== id || amount <= 0 || amount > this.lotLimit(id)) return false;
+        try {
+          this.record.purchaseGoal = { ...goal, state: 'pending' };
+          this.host.persist();
+          this.ledger.add('sniperGold', amount, this.clock());
+          this.ledger.add('marketGold', amount, this.clock());
+          (this.host.persistNow ?? this.host.persist).call(this.host);
+          return true;
+        } catch {
+          this.updateGoalState(id, 'review');
+          return false;
+        }
+      },
+      finishGoal: (id, complete) => this.updateGoalState(id, complete ? 'done' : 'review'),
       blockReason: () => this.gate.blockReason(),
       noteSuccess: () => { this.commands.confirm('sniper'); this.gate.noteSuccess(); },
       gold: () => { const g = Number((this.estado as Dict).gold); return Number.isFinite(g) ? g : null; },
@@ -359,6 +411,9 @@ export class AccountRuntime extends EventEmitter {
       ledger: this.ledger,
       log: (kind, message) => this.pushDecision({ ts: this.clock(), kind, message }),
       captureCap: (pokeId) => this.host.captureCap?.(pokeId) ?? null,
+      goalSaving: () => this.shouldFarmForGoal(),
+      goalPurchase: (freeGold) => this.goalOrder(freeGold),
+      goalState: (id, state) => this.updateGoalState(id, state),
     });
     this.progression = new ProgressionRunner({
       now: () => this.clock(),
@@ -402,6 +457,7 @@ export class AccountRuntime extends EventEmitter {
       load: () => this.record.farmHistory,
       save: (h: FarmHistoryV1) => { this.record.farmHistory = h; this.host.persist(); },
       onTier: (tier) => this.engine.onOutlandTier(tier),
+      isOutlandHunt: (slug) => this.engine.isOutlandHunt(slug),
       extras: (base) => this.farmExtras(base),
       hasLegacy: () => (this.record.huntMemory?.samples?.length ?? 0) > 0,
       pricesEnabled: () => this.farmPricesEnabled(),
@@ -464,6 +520,7 @@ export class AccountRuntime extends EventEmitter {
     const { next, modeChanged } = mergeAutopilotPatch(this.record.autopilot, patch);
     this.record.autopilot = next;
     this.engine.setConfig(next);
+    this.nextRmtReview = 0;
     if (modeChanged) this.farm.modeChanged();
     if (typeof patch === 'object' && patch !== null && (patch as { mode?: unknown }).mode === 'full') this.enterFullAutopilot();
     this.host.persist();
@@ -623,10 +680,29 @@ export class AccountRuntime extends EventEmitter {
     return { potions: sum('heal'), revives: sum('revive') };
   }
 
+  private saveQuote(goal: PurchaseGoal, cost: number | null, now: number) {
+    this.goalAsks.delete(goal.itemId);
+    this.goalQuotes.set(goal.id, { generation: this.gate.generation, at: now, cost });
+    const name = this.purchaseGoalCatalog().marketItems.get(goal.itemId)?.name ?? goal.itemId;
+    const price = cost === null ? 'ofertas insuficientes para o lote' : cost.toLocaleString('pt-BR') + ' Gold';
+    this.pushDecision({ ts: now, kind: 'info', message: 'Meta de compra · ' + goal.quantity + ' × ' + name + ' · ' + price });
+    this.host.changed();
+  }
+
   private onMarketMessage(msg: Dict): void {
     const now = this.clock();
     // Read-only replies asked by this account on this socket only; an old generation or late reply is dropped.
-    if (msg.aba === 'historicoGlobal' && this.farmQueries.take(Number(msg.seq), this.gate.generation, now).kind === 'refused') return;
+    if (msg.aba === 'historicoGlobal') {
+      const reply = this.farmQueries.take(Number(msg.seq), this.gate.generation, now);
+      if (reply.kind === 'refused') return;
+      if (reply.kind === 'accepted' && reply.key.type === 'item' && reply.key.currency === 'orb') {
+        if (this.orbItemAsk?.seq === reply.key.seq) this.orbItemAsk = null;
+        const id = reply.key.itemId;
+        const item = id === null ? undefined : this.purchaseGoalCatalog().marketItems.get(id);
+        if (id !== null && item) this.radars.ingest(parseItemSales(msg, id, item.name).filter(sale => sale.currency === 'orb'), now);
+        return;
+      }
+    }
     if (this.pokemonPrices.ingest(msg, now)) { this.host.changed(); return; }
     const medias = parseMarketMedias(msg, now);
     if (medias) { this.marketAverages = medias; return; }
@@ -646,8 +722,29 @@ export class AccountRuntime extends EventEmitter {
       if (p) { p.historySeq = null; this.maybeEvaluateMarket(itemId); }
       return;
     }
+    const lot = parseQuote(msg);
+    if (lot) {
+      const pending = this.goalAsks.get(Number(lot.itemId));
+      if (pending?.seq !== lot.seq || pending.generation !== this.gate.generation || !this.farmPricesEnabled()
+        || now < pending.at || now - pending.at > MARKET_REPLY_WAIT_MS) return;
+      const target = this.quoteGoals().find(g => g.id === pending.id);
+      if (!target) return;
+      const plan = planSnipe(lot.tiers, Number.MAX_SAFE_INTEGER, target.quantity, Number.MAX_SAFE_INTEGER);
+      this.saveQuote(target, plan.qtd === target.quantity && plan.total > 0 ? plan.total : null, now);
+      return;
+    }
     const reply = parseMarketItemReply(msg);
     if (!reply || reply.currency !== 'gold') return;
+    const ask = this.goalAsks.get(Number(reply.itemId));
+    const goal = ask && this.quoteGoals().find(g => g.id === ask.id);
+    if (goal?.source === 'market' && ask?.id === goal.id && String(goal.itemId) === reply.itemId
+      && (msg.moeda === undefined || msg.moeda === 'gold')
+      && ask.generation === this.gate.generation && now >= ask.at && now - ask.at <= MARKET_REPLY_WAIT_MS) {
+      if (ask.seq !== undefined || !this.farmPricesEnabled()) return;
+      const cost = goldLotQuote(reply, goal.quantity, this.record.nick);
+      if (cost === null && ask.retry) ask.at = now - MARKET_REPLY_WAIT_MS;
+      else this.saveQuote(goal, cost, now);
+    }
     const p = this.marketPending.get(reply.itemId);
     if (!p) return;
     p.asks = askSamples(reply, this.record.nick);
@@ -671,8 +768,14 @@ export class AccountRuntime extends EventEmitter {
       : rep.liquidityState === 'warming' ? coverageNote(rep.sales7d, rep.coverageMs)
       : rep.sales7d ? `${rep.sales7d} venda(s) em 7 dias, liquidez ${{ high: 'alta', medium: 'média', low: 'baixa' }[rep.liquidityState]}`
       : 'nenhuma venda registrada em 7 dias';
+    const cfg = normalizeMarket(this.record.market);
+    const tradable = parseMarketRules(this.catalogs.mercado).tradable;
+    if (!tradable) return;
+    const stock = pickMarketDrops(this.estado as Dict, [{ id: itemId, name: p.name, npcPrice: p.npcPrice, category: p.category }],
+      { limit: 1, tradable, reserves: cfg.saleReserves ?? {} })[0];
+    if (!stock) return;
     this.evaluateMarketDrop({
-      itemId, name: p.name, qty: p.qty, npcPrice: p.npcPrice, currency: 'gold', category: p.category,
+      itemId, name: p.name, qty: Math.min(p.qty, stock.qty), npcPrice: p.npcPrice, currency: 'gold', category: p.category,
       marketPrices: p.asks, soldPrices: week.map((x) => x.totalPrice / x.qty),
       referencePrice: avg?.avg ?? null, referenceUnits: avg?.units ?? null,
       backtest: bt.evaluated ? bt : null, liquidityNote,
@@ -701,6 +804,20 @@ export class AccountRuntime extends EventEmitter {
     if (!cfg.enabled || !cfg.autoSellDrops) this.marketReads = [];
     if (!cfg.enabled || !this.client?.isOnline) return;
     this.flushMarketReads(now);
+    for (const [itemId, ask] of this.goalAsks) {
+      if (now - ask.at <= MARKET_REPLY_WAIT_MS) continue;
+      this.goalAsks.delete(itemId);
+      const target = this.quoteGoals().find(g => g.id === ask.id);
+      if (!target || ask.generation !== this.gate.generation) continue;
+      if (ask.retry && now - ask.at < 2 * MARKET_REPLY_WAIT_MS) {
+        const seq = ++this.marketSeq;
+        if (this.gate.send({ t: 'market.cotarLote', tipo: 'item', itemId, moeda: 'gold', qtd: target.quantity, seq }).ok) {
+          this.goalAsks.set(itemId, { id: target.id, generation: ask.generation, at: now, seq });
+          continue;
+        }
+      }
+      this.pushDecision({ ts: now, kind: 'warn', message: 'Meta de compra · sem resposta para o item ' + itemId + '. Nova tentativa na próxima rodada.' });
+    }
     for (const [id, p] of this.marketPending) {
       if (now - p.askedAt <= MARKET_REPLY_WAIT_MS) continue;
       if (p.asks === null) {
@@ -719,13 +836,24 @@ export class AccountRuntime extends EventEmitter {
     if (now < this.marketNextAt) return;
     this.marketNextAt = now + MARKET_CYCLE_MS;
     const catalog: CatalogItem[] = parseItemCatalog(this.catalogs.itensNossos);
+    let budget = MARKET_MSG_BUDGET;
+    const goals = this.quoteGoals();
+    const rules = parseMarketRules(this.catalogs.mercado);
+    for (const goal of goals) if (budget && goal.source === 'market' && goal.state === 'active' && rules.tradable?.has(String(goal.itemId))) {
+      const query = { t: 'market.item', itemId: goal.itemId, moeda: 'gold' };
+      if (this.gate.send(query).ok) {
+        const retry = budget >= 2 && (goal.action === 'lot' || goal.id.startsWith('upgrade-'));
+        this.goalAsks.set(goal.itemId, { id: goal.id, generation: this.gate.generation, at: now, retry });
+        budget -= retry ? 2 : 1;
+      }
+    }
+    if (budget > 0 && this.askRmtItemSales(now)) budget--;
     if (!catalog.length) { this.pushDecision({ ts: now, kind: 'warn', message: 'mercado: catálogo de itens ainda não chegou (welcome); sem rodada' }); return; }
     const estado = this.estado as unknown as Dict;
-    const rules = parseMarketRules(this.catalogs.mercado);
     if (cfg.autoSellDrops && !rules.tradable) {
       this.pushDecision({ ts: now, kind: 'warn', message: 'mercado: o welcome não trouxe o catálogo de itens negociáveis (mercado.catalogo); não avalio venda sem saber o que pode ser anunciado' });
     } else if (cfg.autoSellDrops) {
-      const all = pickMarketDrops(estado, catalog, { limit: MARKET_DROPS_PER_CYCLE * 3, tradable: rules.tradable! });
+      const all = pickMarketDrops(estado, catalog, { limit: MARKET_DROPS_PER_CYCLE * 3, tradable: rules.tradable!, reserves: cfg.saleReserves ?? {} });
       const drops = all.filter((d) => {
         const why = listingBlock(this.marketListed, d.itemId, now, rules);
         if (why) this.pushDecision({ ts: now, kind: 'info', message: `mercado: ${d.name} fica de fora: ${why}` });
@@ -739,11 +867,11 @@ export class AccountRuntime extends EventEmitter {
           this.marketNextAt = now + 60_000;
           return;
         }
-        let budget = MARKET_MSG_BUDGET;
-        if (this.gate.send({ t: 'market.medias' }).ok) budget--;
+        if (budget > 0 && this.gate.send({ t: 'market.medias' }).ok) budget--;
         const asked: string[] = [];
         let probes = this.marketHistory.probes(now);
         for (const d of drops) {
+          if (goals.some(g => String(g.itemId) === d.itemId)) continue;
           const stale = probes > 0 && now - (this.marketHistoryAt.get(d.itemId) ?? 0) > MARKET_HISTORY_TTL_MS;
           if (budget < 1) break;
           budget--;
@@ -805,6 +933,7 @@ export class AccountRuntime extends EventEmitter {
   evaluateMarketDrop(input: Omit<DropSaleInput, 'discountPct' | 'minProfitPct' | 'minSamples'>): DropSaleDecision | null {
     const cfg = normalizeMarket(this.record.market);
     if (!cfg.enabled || !cfg.autoSellDrops) return null;
+    if (normalizeSniper(this.record.sniper).autoUpgrades && ['70011', '70013'].includes(String(input.itemId))) return null;
     const d = evaluateDropSale({ ...input, discountPct: cfg.discountPct, minProfitPct: cfg.minProfitPct, minSamples: cfg.minSamples });
     const tag = cfg.dryRun ? '[simulação] ' : '';
     const label = `${d.name} ×${d.qty}`;
@@ -1082,10 +1211,13 @@ export class AccountRuntime extends EventEmitter {
     const c = new PokeIdleClient({ nick, token, dispositivo });
     this.client = c;
     this.farm.attach(c);
+    const field = new FieldCounter();
+    let shinySeen: number | null = null;
     this.metrics = new MetricsTracker();
     this.stalledAlerted = false;
     c.on('status', (s: string, detail?: string) => {
       if (s !== 'online') { this.gate.invalidate(); this.farmQueries.dropGeneration(this.gate.generation); }
+      if (s !== 'online') { field.observe(null); shinySeen = null; }
       if (s === 'online') { this.onlineSince = Date.now(); this.setStatus('online'); }
       else if (s === 'connecting') this.setStatus('connecting');
       else if (s === 'reconnecting') this.setStatus('reconnecting', detail);
@@ -1101,13 +1233,45 @@ export class AccountRuntime extends EventEmitter {
         this.record.connectionBlock = null;
         this.host.persist();
       }
-      this.pvp = null; this.catalogsCache = c.catalogs; this.engine.tick(); this.host.changed(); });
+      this.pvp = null; this.catalogsCache = c.catalogs;
+      try {
+        const eu = (c.estado as Record<string, unknown>).eu as Record<string, unknown> | undefined;
+        this.host.saveGameCatalog?.(this.record.id, {
+          savedAt: this.clock(), label: this.record.label, trainerLevel: eu?.level ?? null,
+          bossesCatalogo: c.catalogs.bossesCatalogo ?? null, bossesJogaveis: c.catalogs.bossesJogaveis ?? null,
+          tiposBoost: c.catalogs.tiposBoost ?? null, lojaProdutos: c.catalogs.lojaProdutos ?? null,
+          chanceShiny: c.catalogs.chanceShiny ?? null, chanceBossToken: c.catalogs.chanceBossToken ?? null,
+          tabelaTipos: c.catalogs.tabelaTipos ?? null, hunts: c.catalogs.hunts ?? null, pokemons: (c.estado as Record<string, unknown>).pokemons ?? null,
+        });
+      } catch { /* catálogo é auxiliar */ }
+      this.updateRmtPlan(this.clock(), this.shouldFarmForGoal()); this.engine.tick(); this.host.changed(); });
     c.on('estado', () => this.host.changed());
     c.on('campo', (slug: string) => { this.huntSlug = slug; this.economy.onHuntChanged(slug); this.engine.onHuntChanged(slug); this.hunt.onHuntChanged(slug);
       this.commands.confirm('engine', 'hunt.select');
       if (!this.hunt.pending) this.commands.confirm('manual', 'hunt.select');
       this.host.changed(); });
     c.on('estado', (e: EstadoState) => {
+      if (this.client === c) {
+        field.observe(e.activeId);
+        if (e.pokedex && typeof e.pokedex === 'object' && !Array.isArray(e.pokedex)) {
+          const dex = { ...(e.pokedex as Dict), ...e.dex };
+          const seen = Object.values(dex).reduce<number>((sum, entry) => {
+            const count = Number((entry as Dict | null)?.sv);
+            return sum + (Number.isSafeInteger(count) && count > 0 ? count : 0);
+          }, 0);
+          const increase = shinySeen === null ? 0 : seen - shinySeen;
+          shinySeen = seen;
+          if (increase > 0 && c.isOnline) {
+            this.record.recentShinySightings = [{ ts: this.clock(), count: increase }, ...(this.record.recentShinySightings ?? [])].slice(0, 50);
+            this.centralDirty = true;
+            this.host.alert('shiny_seen', this, increase === 1 ? '1 shiny avistado' : `${increase} shinies avistados`);
+          }
+        }
+        if (!this.record.fieldLog && e.activeId) {
+          this.record.fieldLog = readFieldLog(undefined, this.clock());
+          this.centralDirty = true;
+        }
+      }
       this.commands.observedState();
       if (e.automation && typeof e.automation === 'object') {
         const owner = this.vip.observe(e.automation as Dict, this.clock());
@@ -1147,6 +1311,7 @@ export class AccountRuntime extends EventEmitter {
         if (e) this.xpMeter.add(e, now);
         const cap = capturedSpecies(e);
         if (cap) this.onTopCatchCapture(cap.pokeId);
+        if (e && c === this.client && this.record.fieldLog && field.record(this.record.fieldLog, e)) this.centralDirty = true;
         if (e) this.recordCentral(e, this.clock());
       }
       // Captura sem IVs no evento: completa com o pokémon do estado (nota oficial e alerta de nota alta).
@@ -1192,7 +1357,16 @@ export class AccountRuntime extends EventEmitter {
     c.start();
   }
 
+  private readonly starterTracker = new StarterProgressTracker();
+
+  private starterSampleKey(): string | null {
+    if (!this.client?.isOnline || !this.huntSlug || this.record.safety?.paused || this.gate.halted || this.host.globalPaused?.()) return null;
+    const area = accountPlace(this.estado, this.huntSlug);
+    return area === 'hunt' || area === 'outland' ? JSON.stringify([this.huntSlug, this.estado.activeId]) : null;
+  }
+
   stopClient(): void {
+    this.starterTracker.observe(null, null, this.clock());
     this.gate.invalidate();
     this.marketReads = [];
     this.commands = new CommandBook();
@@ -1210,6 +1384,8 @@ export class AccountRuntime extends EventEmitter {
     this.hunt.cancel();
     this.marketPending.clear();
     this.marketHistorySeq.clear();
+    this.goalAsks.clear();
+    this.goalQuotes.clear();
     this.marketNextAt = 0;
     this.pokemonPrices.reset();
     this.flushCentral(true);
@@ -1231,9 +1407,14 @@ export class AccountRuntime extends EventEmitter {
   tick(now: number = this.clock()): void {
     this.managePower(now);
     this.farm.tick(now);
+    this.starterTracker.observe(this.starterSampleKey(), readStarterKills(this.estado.pokemons[String(this.estado.activeId)]), now);
     if (this.client && this.downSince !== null && !this.downAlerted && now - this.downSince > 90_000) {
       this.downAlerted = true;
       this.host.alert('disconnected', this, 'Conta desconectada há mais de 90 segundos.');
+    }
+    if (!this.client?.isOnline) {
+      this.engine.setPurchaseGoalActive(false);
+      this.updateRmtPlan(now, false);
     }
     if (this.client?.isOnline) {
       this.hunt.tick(this.huntSlug);
@@ -1241,11 +1422,19 @@ export class AccountRuntime extends EventEmitter {
       if (automation && typeof automation === 'object') {
         this.vip.flush(automation as Dict, now, this.vipContext(), packet => this.gate.send(packet, 'vip').ok);
       }
-      this.progression.tick(); // decide a rota antes do Autopilot andar
+      const { goal } = this.currentPurchase();
+      if (goal?.state === 'pending' && !this.sniper.pendingGoal(goal.id) && this.ledger.shopIntent()?.p.goalId !== goal.id) {
+        this.updateGoalState(goal.id, 'review');
+      }
+      const farmForGoal = this.shouldFarmForGoal();
+      this.engine.setPurchaseGoalActive(farmForGoal);
+      this.updateRmtPlan(now, farmForGoal);
+      this.progression.tick(farmForGoal, this.rmtDecision !== null);
       this.engine.tick();
       this.routines.tick();
+      if (goal?.action === 'lot' && goal.state === 'active') this.sniper.requestGoal(goal.id, goal.itemId, goal.quantity);
       this.sniper.tick();
-      this.economy.tick();
+      if (goal?.action !== 'lot' || !this.sniper.pendingGoal(goal.id)) this.economy.tick();
       this.marketCycle(now);
       this.centralTick(now);
       if (this.listingPending.length && now - this.listingPending[0].at > 20_000) {
@@ -1364,6 +1553,121 @@ export class AccountRuntime extends EventEmitter {
     }
   }
 
+  private updateRmtPlan(now: number, purchase: boolean): void {
+    const cfg = this.record.autopilot;
+    const enabled = cfg.mode === 'full' && cfg.strategicRmt !== false
+      && (cfg.strategicRmt === true || (cfg.objective ?? 'xp') === 'xp') && playerLevel(this.estado) >= 200;
+    if (!enabled || purchase || !this.goalModeEnabled()) {
+      if (this.rmtDecision !== null) this.rmtEpoch++;
+      this.rmtPlanner.pause();
+      this.rmtAdvice = null;
+      this.rmtDecision = null;
+      this.nextRmtReview = 0;
+      this.engine.setStrategicObjective(null);
+      return;
+    }
+    if (now < this.nextRmtReview) return;
+    this.nextRmtReview = now + 60_000;
+    this.farm.view(now); // Refresh the bounded history available to the planner.
+    const readings = this.farm.readings();
+    const live = readings.liveVisit?.() ?? null;
+    const activeBonus = (kind: 'shiny' | 'loot') => live?.context.boosts.some(boost =>
+      boost.kind === kind && (boost.multiplier ?? 1) > 1 && (boost.expiresAt === null || boost.expiresAt > now - this.serverSkew)) ?? false;
+    const visits = readings.previousVisits?.() ?? [];
+    const priceFn = this.farmPriceFn();
+    const rules = this.farmQueries.rules(this.catalogs.mercado);
+    const ids = this.farmPricesEnabled() && this.farmQueries.currencies().includes('orb')
+      ? [...new Set((this.record.recentDrops ?? []).slice(0, 16).map(drop => drop.itemId))] : [];
+    const prices = ids.map(id => priceFn({ asset: { kind: 'item', id }, currency: 'orb', filters: {}, rules, now, lotQty: null }));
+    const outland = this.engine.canTryOutland();
+    const lootBoost = activeBonus('loot');
+    const shinyBoost = activeBonus('shiny');
+    const local = this.rmtPlanner.decide({
+      now, prices, live, visits,
+      outland,
+      struggling: this.economy.teamHealth().level === 'struggling',
+      availableGold: this.economy.goalBudget()?.available ?? null,
+      shinyBoost, lootBoost,
+    });
+    if ((local.objective === 'drops' || local.objective === 'shiny') && now >= this.nextClaudeRmtReview) {
+      const area = live?.context.area;
+      const evidence: RmtEvidence = {
+        field: rmtFieldEvidence(visits, this.estado.automation, now, now - this.serverSkew),
+        starterAo2: this.starterProgress(now),
+        boss300: boss300Penalty(this.catalogs.bossesJogaveis, this.estado.pokemons),
+        level: playerLevel(this.estado), objective: local.objective,
+        area: area === 'hunt' || area === 'outland' ? area : null,
+        activeMinutes: Math.floor((live?.activeMs ?? 0) / 60_000),
+        killsPerHour: live && !live.shortSample ? live.killsPerHour.value : null,
+        netGoldPerHour: live && !live.shortSample ? live.netGoldPerHour.value : null,
+        outlandAvailable: outland, lootBonus: lootBoost, shinyBonus: shinyBoost, testInProgress: this.rmtPlanner.testing,
+        items: prices.filter(price => price.asset.kind === 'item' && price.sales.n >= 3
+          && price.status === 'measured' && price.net.unit !== null)
+          .slice(0, 8).map(price => ({ id: price.asset.id, comparableSales: price.sales.n, netGems: price.net.unit! })),
+      };
+      this.requestRmtAdvice(evidence, now);
+    }
+    const advice = this.rmtAdvice && now < this.rmtAdvice.expires ? this.rmtAdvice.plan : null;
+    const canUseAdvice = advice && (local.objective === 'drops' || local.objective === 'shiny')
+      && (!this.rmtPlanner.testing || advice.objective === local.objective)
+      && (!shinyBoost || advice.objective === 'shiny') && (!lootBoost || shinyBoost || !outland || advice.objective === 'drops')
+      && (advice.objective !== 'drops' || outland);
+    const next = canUseAdvice ? {
+      objective: advice.objective,
+      title: advice.objective === 'drops' ? 'Claude · Loot na Outland' : 'Claude · Caçar Pokémon raros',
+      reason: advice.reason,
+      sources: advice.sources,
+    } : local;
+    if (next.title !== this.rmtDecision?.title || next.reason !== this.rmtDecision?.reason)
+      this.pushDecision({ ts: now, kind: 'info', message: 'Plano RMT · ' + next.title + '. ' + next.reason });
+    this.rmtDecision = next;
+    this.engine.setStrategicObjective(next.objective);
+  }
+
+  private requestRmtAdvice(evidence: RmtEvidence, now: number): void {
+    const review = this.host.adviseRmt?.(evidence, now);
+    this.nextClaudeRmtReview = now + 3_600_000;
+    if (!review) return;
+    const epoch = this.rmtEpoch;
+    void review.then(plan => {
+      if (epoch !== this.rmtEpoch || !this.goalModeEnabled()) return;
+      if (!plan) {
+        this.pushDecision({ ts: this.clock(), kind: 'warn', message: 'Claude não devolveu um objetivo válido. Seguindo o plano local de RMT.' });
+        return;
+      }
+      this.rmtAdvice = { plan, expires: now + 2 * 3_600_000 };
+      this.nextRmtReview = 0;
+      this.pushDecision({ ts: this.clock(), kind: 'info', message: 'Claude avaliou o plano de RMT.' });
+      this.host.changed();
+    }).catch((err: unknown) => {
+      const status = err instanceof Error ? /^Claude HTTP (\d{3})$/.exec(err.message)?.[1] : undefined;
+      this.pushDecision({ ts: this.clock(), kind: 'warn', message: 'Claude indisponível' + (status ? ' (HTTP ' + status + ')' : '') + '. Seguindo o plano local de RMT.' });
+    });
+  }
+
+  private askRmtItemSales(now: number): boolean {
+    if (!this.rmtDecision || !this.farmPricesEnabled()) return false;
+    const probe = this.farmQueries.support.probe('item', 'orb');
+    if (this.orbItemAsk) {
+      if (now - this.orbItemAsk.at < MARKET_REPLY_WAIT_MS) return false;
+      probe?.timedOut(now);
+      this.orbItemAsk = null;
+    }
+    if (!probe?.probes(now)) return false;
+    const { marketItems } = this.purchaseGoalCatalog();
+    const drops = this.record.recentDrops ?? [];
+    const drop = drops.find(d => marketItems.has(d.itemId) && now - d.ts < 3 * 3_600_000
+      && now - (this.farmQueries.cache.answeredAt('item', d.itemId, 'orb') ?? -Infinity) > MARKET_HISTORY_TTL_MS);
+    if (!drop) return false;
+    const item = marketItems.get(drop.itemId)!;
+    const seq = ++this.marketSeq;
+    const query = { t: 'market.historicoGlobal', pagina: 0, seq, tipo: 'item', moeda: 'orb', busca: item.name.slice(0, 40) };
+    if (!this.gate.send(query, 'central').ok) return false;
+    this.farmQueries.expect({ generation: this.gate.generation, seq, type: 'item', itemId: drop.itemId, currency: 'orb' }, now);
+    this.orbItemAsk = { at: now, seq };
+    return true;
+  }
+
   private liveWallet(now: number) {
     if (!this.client?.isOnline) return null;
     return readWallet(this.estado as unknown as Dict, itemIndex(this.catalogs.itensNossos), now);
@@ -1424,9 +1728,17 @@ export class AccountRuntime extends EventEmitter {
     this.host.persist();
   }
 
+  private starterProgress(now: number) {
+    const starter = Object.values(this.estado.pokemons).find(p => p.starter === true && p.slot != null);
+    const kills = readStarterKills(starter);
+    if (!starter || kills === null) return undefined;
+    const key = Number(starter.id) === Number(this.estado.activeId) ? this.starterSampleKey() : null;
+    return this.starterTracker.progress(kills, key, now);
+  }
+
   toView(): AccountView {
     const now = Date.now();
-    return {
+    const view: AccountView = {
       id: this.record.id,
       label: this.record.label,
       nick: this.record.nick,
@@ -1448,21 +1760,29 @@ export class AccountRuntime extends EventEmitter {
       autopilot: this.record.autopilot,
       extensions: { ...DEFAULT_EXTENSIONS, ...this.record.extensions },
       market: normalizeMarket(this.record.market),
+      recentShinySightings: this.record.recentShinySightings,
       decisions: this.decisions.slice(-50),
       hunts: normalizeHunts(this.catalogs.hunts),
       huntSwitch: this.hunt.status as HuntSwitchStatus | null,
       automation: this.automationView(),
+      purchaseGoal: this.purchaseGoalView(now),
       progressionConfig: normalizeProgression(this.record.progression),
       progression: this.progression.view(),
       avatar: (this.client ? readTrainerLook(this.estado) : null) ?? this.record.avatar ?? null,
       trainer: this.client?.isOnline ? readTrainerCard(this.estado) : null,
-      bag: this.record.mode === 'light' && this.client?.isOnline ? readBag(this.estado as unknown as Dict, this.economy.shop(), this.clock() - this.serverSkew, this.clock()) : null,
+      bag: this.record.mode === 'light' && this.client?.isOnline ? {
+        ...readBag(this.estado as unknown as Dict, this.economy.shop(), this.clock() - this.serverSkew, this.clock(), itemIndex(this.catalogs.itensNossos), this.record.fieldLog),
+        starterProgress: this.starterProgress(this.clock()),
+      } : null,
       onlineSince: this.status === 'online' && this.onlineSince > 0 ? this.onlineSince : null,
       ...this.centralView(now),
       goldSampleSince: this.economy.goldSampleSince(),
       goldSampleMinMs: METER_MIN_MS,
       farm: this.farm.view(),
     };
+    const strategy = this.rmtDecision ?? chooseStrategicGoal(view, now);
+    if (strategy) view.strategicGoal = strategy;
+    return view;
   }
 
   /**
@@ -1479,6 +1799,237 @@ export class AccountRuntime extends EventEmitter {
   setProgression(patch: Partial<ProgressionConfig>): void {
     this.record.progression = normalizeProgression({ ...normalizeProgression(this.record.progression), ...patch });
     this.host.persist();
+  }
+
+  setPurchaseGoal(input: unknown): PurchaseGoalResult {
+    if (this.record.purchaseGoal?.state === 'pending') {
+      return { ok: false, message: 'Aguarde a confirmação da compra em andamento.' };
+    }
+    const goal = parsePurchaseGoal(input);
+    if (input !== null && !goal) return { ok: false, message: 'Confira o item, a quantidade e o limite em Gold.' };
+    if (goal?.source === 'npc' && !this.goalShopEntry(goal)) {
+      return { ok: false, message: 'Esse item está indisponível na loja do NPC em Gold.' };
+    }
+    if (goal?.action === 'lot' && (!this.matchUpgrade(goal) || (this.record.purchaseGoal?.state === 'done' && this.record.purchaseGoal.action === 'lot' && this.record.purchaseGoal.itemId === goal.itemId))) return { ok: false, message: 'O estoque ou a melhoria mudou. Revise a quantidade sugerida.' };
+    const prior = this.record.purchaseGoal;
+    this.record.purchaseGoal = goal ? { ...goal, id: randomUUID(), state: 'active' } : undefined;
+    try {
+      (this.host.persistNow ?? this.host.persist).call(this.host);
+    } catch {
+      this.record.purchaseGoal = prior;
+      return { ok: false, message: 'Falha ao salvar a meta. Tente novamente.' };
+    }
+    this.goalQuotes.clear();
+    this.goalAsks.clear();
+    this.engine.setPurchaseGoalActive(this.shouldFarmForGoal());
+    return { ok: true };
+  }
+
+  private updateGoalState(id: string, state: PurchaseGoal['state']): void {
+    const goal = this.record.purchaseGoal;
+    if (goal?.id !== id || goal.state === state) return;
+    this.record.purchaseGoal = { ...goal, state };
+    this.host.persist();
+  }
+
+  private goalShopEntry(goal: Pick<PurchaseGoal, 'kind' | 'itemId'>) {
+    return this.purchaseGoalCatalog().shop.find(e => e.kind === goal.kind && e.id === goal.itemId);
+  }
+
+  private goalQuote(goal: PurchaseGoal) {
+    const entry = goal.source === 'npc' ? this.goalShopEntry(goal) : undefined;
+    const cached = this.goalQuotes.get(goal.id);
+    const now = this.clock();
+    const fresh = goal.source === 'market' && this.farmPricesEnabled() && cached !== undefined
+      && cached.generation === this.gate.generation && now >= cached.at && now - cached.at < MARKET_CYCLE_MS + MARKET_REPLY_WAIT_MS;
+    const total = goal.source === 'market' ? fresh ? cached.cost : goal.marketQuote : (entry?.price ?? 0) * goal.quantity;
+    return { entry, cost: total && Number.isSafeInteger(total) && total > 0 ? total : null, fresh };
+  }
+
+  private upgrades() {
+    if (!this.record.active || !this.client?.isOnline || this.record.mode !== 'light') return [];
+    return upgradeGoals(this.estado as Dict, playerLevel(this.estado), this.purchaseGoalCatalog().marketRules.tradable);
+  }
+
+  private matchUpgrade(input: Pick<PurchaseGoal, 'itemId' | 'quantity'>) {
+    return this.upgrades().some(({ goal }) => goal.itemId === input.itemId && goal.quantity === input.quantity);
+  }
+
+  private quoteGoals() {
+    const saved = this.record.purchaseGoal;
+    return saved && saved.state !== 'done' ? [saved] : this.upgrades().map(x => x.goal);
+  }
+
+  private currentPurchase() {
+    const prior = this.record.purchaseGoal;
+    const candidates = prior && prior.state !== 'done' ? [] : this.upgrades().filter(({ goal }) =>
+      prior?.action !== 'lot' || prior.itemId !== goal.itemId);
+    const price = (g: PurchaseGoal) => this.goalQuote(g).cost ?? Infinity;
+    const suggestion = candidates.sort((a,b) => price(a.goal) - price(b.goal))[0];
+    const cfg = normalizeSniper(this.record.sniper);
+    if (suggestion && cfg.enabled && cfg.autoUpgrades && !cfg.dryRun && this.farmPricesEnabled()) {
+      suggestion.goal.action = 'lot';
+      suggestion.goal.maxGold = Math.min(cfg.dailyGoldCap, normalizeMarket(this.record.market).maxSpendPerDay, 200_000);
+    }
+    return { suggestion, goal: suggestion?.goal ?? prior ?? null };
+  }
+
+  private lotEnabled(goal: PurchaseGoal) {
+    const cfg = normalizeSniper(this.record.sniper);
+    if (!this.farmPricesEnabled() || !cfg.enabled || cfg.dryRun) return false;
+    return goal.id.startsWith('upgrade-') ? cfg.autoUpgrades === true : !normalizeMarket(this.record.market).dryRun;
+  }
+
+  private lotReserve(goal: PurchaseGoal) {
+    const min = normalizeSniper(this.record.sniper).minGoldReserve;
+    return goal.id.startsWith('upgrade-') ? Math.max(100_000, min, normalizeMarket(this.record.market).minGoldReserve) : min;
+  }
+
+  private lotDailyLeft(goal: PurchaseGoal): number {
+    const now = this.clock();
+    const cap = normalizeSniper(this.record.sniper).dailyGoldCap;
+    return Math.min(this.ledger.left('sniperGold', goal.id.startsWith('upgrade-') ? Math.min(cap, 200_000) : cap, now),
+      this.ledger.left('marketGold', normalizeMarket(this.record.market).maxSpendPerDay, now));
+  }
+
+  private lotLimit(id: string): number {
+    const { goal: g } = this.currentPurchase();
+    if (g?.id !== id || g.action !== 'lot' || g.state !== 'active' || !this.goalModeEnabled()
+      || this.ledger.shopIntent() || !this.matchUpgrade(g)) return 0;
+    if (!this.lotEnabled(g)) return 0;
+    const gold = Number(this.estado.gold);
+    if (!Number.isSafeInteger(gold)) return 0;
+    const { cost, fresh } = this.goalQuote(g);
+    const budget = Math.min(gold - this.lotReserve(g), this.lotDailyLeft(g), this.sniper.budget(this.clock()).value, this.economy.goalBudget()?.available ?? 0, g.maxGold);
+    return fresh && cost && cost <= budget ? cost : 0;
+  }
+
+  private goalModeEnabled(): boolean {
+    const mode = this.record.autopilot.mode;
+    return this.record.active && this.record.mode === 'light' && !!this.client?.isOnline
+      && (mode === 'meta-rush' || mode === 'full') && !this.host.globalPaused?.()
+      && !this.record.safety?.paused && !this.gate.halted;
+  }
+
+  private shouldFarmForGoal(): boolean {
+    const { goal } = this.currentPurchase();
+    if (!goal || goal.action === 'preview' || !this.goalModeEnabled()) return false;
+    if (goal.state === 'pending') return true;
+    if (goal.state !== 'active') return false;
+    if (goal.action === 'lot' && (!this.matchUpgrade(goal) || !this.lotEnabled(goal))) return false;
+    const { cost } = this.goalQuote(goal);
+    if (cost === null || cost > goal.maxGold) return false;
+    const budget = this.economy.goalBudget();
+    if (!budget) return false;
+    if (goal.action === 'lot') {
+      if (cost > this.lotDailyLeft(goal)) return false;
+      return budget.available < cost || Number(this.estado.gold) < cost + this.lotReserve(goal);
+    }
+    if (budget.available < cost) return true;
+    const economy = this.economyConfig();
+    return goal.action === 'buy' && economy.enabled && economy.progressBuys && budget.spendable >= cost;
+  }
+
+  private goalOrder(freeGold: number): Purchase | undefined {
+    const goal = this.record.purchaseGoal;
+    if (!goal || goal.source !== 'npc' || goal.action !== 'buy' || goal.state !== 'active' || !this.goalModeEnabled()) return;
+    const { entry, cost } = this.goalQuote(goal);
+    if (!entry || cost === null || cost > goal.maxGold || cost > freeGold) return;
+    return { goalId: goal.id, entry, cost, qty: goal.quantity, why: 'meta de compra autorizada', tier: 'progress', by: 'Meta de compra' };
+  }
+
+  private purchaseGoalCatalog() {
+    const catalogs = this.catalogs;
+    if (this.goalCatalog?.catalogs === catalogs) return this.goalCatalog;
+    const marketRules = parseMarketRules(catalogs.mercado);
+    const marketItems = new Map<number, CatalogItem>();
+    if (marketRules.tradable) {
+      for (const item of parseItemCatalog(catalogs.itensNossos)) {
+        if (marketRules.tradable.has(item.id)) marketItems.set(Number(item.id), item);
+      }
+    }
+    const marketOptions = [...marketItems]
+      .map(([id, item]) => ({ id, name: item.name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    const shop = parseShop(catalogs).filter(e => e.buyable);
+    const options = shop.map(({ kind, id, name, price }) => ({ kind, id, name, price }));
+    return this.goalCatalog = { catalogs, shop, options, marketOptions, marketItems, marketRules };
+  }
+
+  teamPurchaseBudget(): number | null {
+    if (!this.record.active || this.record.mode !== 'light' || !this.client?.isOnline) return null;
+    return this.economy.goalBudget()?.available ?? null;
+  }
+
+  teamMarketStock(ids: ReadonlySet<number>) {
+    if (!this.record.active || this.record.mode !== 'light' || !this.client?.isOnline) return null;
+    const { catalogs, marketRules: rules, marketItems } = this.purchaseGoalCatalog();
+    if (!rules.tradable) return null;
+    const entries: CatalogItem[] = [];
+    for (const id of ids) {
+      const item = marketItems.get(id);
+      if (item) entries.push(item);
+    }
+    const candidates = pickMarketDrops(this.estado as unknown as Dict, entries, { limit: ids.size, tradable: rules.tradable });
+    const now = this.clock();
+    const stock = new Map<number, { quantity: number; name: string }>();
+    for (const item of candidates) {
+      if (!listingBlock(this.marketListed, item.itemId, now, rules)) {
+        stock.set(Number(item.itemId), { quantity: item.qty, name: item.name });
+      }
+    }
+    return { stock, minGold: rules.minGold, rules: this.farmQueries.rules(catalogs.mercado) };
+  }
+
+  private purchaseGoalView(now: number): PurchaseGoalView {
+    const { suggestion, goal } = this.currentPurchase();
+    const connected = this.record.mode === 'light' && this.client?.isOnline;
+    const catalog = connected ? this.purchaseGoalCatalog() : null;
+    const view: PurchaseGoalView = {
+      goal, suggestion: suggestion?.reason, options: catalog?.options ?? [], marketOptions: catalog?.marketOptions ?? [],
+      itemName: null, quoteSource: null, cost: null, missingGold: null, minutes: null, route: null, status: '',
+    };
+    if (!goal) return view;
+    const { entry, cost, fresh } = this.goalQuote(goal);
+    view.itemName = entry?.name ?? view.marketOptions.find(i => i.id === goal.itemId)?.name ?? `Item #${goal.itemId}`;
+    view.cost = cost;
+    view.quoteSource = cost === null ? null : goal.source === 'npc' ? 'npc' : fresh ? 'market' : 'manual';
+    const running = this.goalModeEnabled();
+    const budget = connected ? this.economy.goalBudget() : null;
+    view.availableGold = budget?.available ?? null;
+    view.missingGold = budget && cost !== null ? Math.max(0, cost - budget.available) : null;
+    view.route = this.huntSlug;
+    const rate = this.huntSlug && connected ? this.farm.readings().current(this.huntSlug)?.netGoldPerHour : null;
+    view.goldPerHour = rate?.status === 'measured' && (rate.value ?? 0) > 0 ? rate.value : null;
+    if (view.missingGold === 0) view.minutes = 0;
+    else if (view.missingGold !== null && view.goldPerHour !== null) {
+      const minutes = Math.ceil(view.missingGold * 60 / view.goldPerHour);
+      if (Number.isSafeInteger(minutes)) view.minutes = minutes;
+    }
+    if (goal.state === 'done') view.status = 'Compra confirmada. Objetivo da conta retomado.';
+    else if (goal.state === 'review') view.status = 'Compra não confirmada. Confira a mochila antes de criar outra meta.';
+    else if (goal.state === 'pending') view.status = 'Aguardando confirmação no inventário.';
+    else if (goal.action === 'lot' && !this.matchUpgrade(goal)) view.status = 'Estoque ou melhoria mudou. Revise a meta.';
+    else if (cost === null) view.status = fresh ? 'Ofertas em Gold insuficientes para o lote.'
+      : goal.source === 'market' && !normalizeMarket(this.record.market).enabled ? 'Ligue a extensão Mercado para cotar.'
+      : goal.source === 'market' && !this.goalAsks.has(goal.itemId) && this.marketNextAt > now + MARKET_FIRST_DELAY_MS
+        ? 'Sem cotação confirmada. Nova tentativa na próxima rodada.' : 'Aguardando cotação em Gold.';
+    else if (suggestion && goal.action === 'lot' && cost > goal.maxGold) view.status = 'Compra automática acima do teto de ' + goal.maxGold.toLocaleString('pt-BR') + ' Gold. Mantendo a rota.';
+    else if (cost > goal.maxGold) view.status = 'Preço acima do limite da meta.';
+    else if (goal.action === 'preview') view.status = suggestion ? 'Sugestão automática. Sem autorização de gasto.' : 'Simulação.';
+    else if (goal.action === 'lot' && !this.lotEnabled(goal)) view.status = 'Compra bloqueada. Mercado e Sniper precisam estar ativos e fora da simulação.';
+    else if (!running) view.status = this.record.mode === 'light' && this.client?.isOnline
+      ? this.gate.blockReason(now) ?? 'Selecione Autopilot Completo ou Meta Rush.'
+      : 'Aguardando conexão no Modo Leve.';
+    else if (view.missingGold === null) view.status = 'Aguardando saldo.';
+    else if (goal.action === 'lot' && cost > this.lotDailyLeft(goal)) view.status = 'Acima do saldo diário do Mercado ou Sniper.';
+    else if (view.missingGold > 0) view.status = 'Juntando Gold.';
+    else if (goal.action === 'lot') view.status = this.gate.blockReason(now) ?? (this.lotLimit(goal.id) ? 'Aguardando nova cotação do lote.' : 'Aguardando reserva livre ou suprimentos.');
+    else if (goal.action === 'farm') view.status = 'Saldo suficiente. Compra manual.';
+    else if (!this.economyConfig().enabled || !this.economyConfig().progressBuys) view.status = 'Compras da Progressão desligadas na Economia.';
+    else if (budget && budget.spendable < cost) view.status = 'Saldo suficiente. Aguardando espaço no teto diário.';
+    else view.status = this.gate.blockReason(now) ?? 'Na fila de compra, depois dos suprimentos.';
+    return view;
   }
 
   /** Pausa manual desta conta (persistida). */

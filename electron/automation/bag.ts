@@ -6,7 +6,7 @@
 // - bônus ativos (pintarAtivosDoTreinador): boosts da loja (loja.boosts / boostsPausados), VIP, bônus de Twitch/Kick,
 //   evento, Sacrifício, e o multiplicador de XP total (bonusXpAgora: produto das partes ainda valendo).
 // Horários do jogo vêm no relógio do servidor; saem no relógio local. Puro: sem Electron, testável em Node.
-import type { BagView } from '../../shared/types';
+import type { BagView, FieldLog } from '../../shared/types';
 import type { Dict } from '../pokeidle/protocol';
 import { type ShopEntry, stockOf } from './shop';
 
@@ -24,7 +24,18 @@ export const BOOST_INFO: Record<string, { label: string; icon: string }> = {
 };
 const LIVE_LABEL: Record<string, string> = { xp: 'XP', captura: 'Captura', shiny: 'Shiny' };
 
-export function readBag(estado: Dict, shop: ShopEntry[], serverNow: number, localNow: number): BagView {
+export function readBag(estado: Dict, shop: ShopEntry[], serverNow: number, localNow: number,
+  catalog: ReadonlyMap<number, Dict> = new Map(), log?: FieldLog,
+): BagView {
+  const items = isObj(estado.items) ? Object.entries(estado.items).flatMap(([key, value]) => {
+    const id = Number(key);
+    const qty = fin(value);
+    if (!Number.isSafeInteger(id) || id <= 0 || !qty || qty < 1 || !Number.isSafeInteger(qty) || typeof value === 'boolean') return [];
+    const item = catalog.get(id);
+    const name = item?.name || item?.nome;
+    return [{ id, qty, name: typeof name === 'string' ? name : `Item #${id}`,
+      ...(typeof item?.icon === 'string' ? { icon: item.icon } : {}) }];
+  }) : undefined;
   const local = (t: number) => t + (localNow - serverNow);
   const a = isObj(estado.automation) ? estado.automation : {};
   const autoBall = a.autoBall === true || a.autoBallAteCapturar === true || a.autoBallSemParar === true;
@@ -46,6 +57,8 @@ export function readBag(estado: Dict, shop: ShopEntry[], serverNow: number, loca
       const lt = fin(p.looktype);
       const name = typeof p.name === 'string' ? p.name : typeof p.nome === 'string' ? p.nome : '?';
       return {
+        ...(p.starter === true ? { starter: true } : {}),
+        ...(log && Number(p.id) > 0 ? { fieldKills: log.counts[Number(p.id)] ?? 0 } : {}),
         id: fin(p.id) ?? 0, name, level: fin(p.level) ?? fin(p.nivel) ?? 0, looktype: lt !== null && lt > 1 ? lt : null,
         shiny: p.shiny === true, hp: fin(p.hp), maxHp: fin(p.maxHp), active: activeId !== null && fin(p.id) === activeId, slot: fin(p.slot) ?? 99,
       };
@@ -97,6 +110,8 @@ export function readBag(estado: Dict, shop: ShopEntry[], serverNow: number, loca
     gold: fin(estado.gold),
     diamonds: fin(estado.diamonds),
     orbs: fin(estado.orbs),
+    fieldSince: log?.since,
+    items,
     balls,
     heals,
     autoBall,

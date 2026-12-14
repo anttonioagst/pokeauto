@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import species from './fixtures/kanto-species.json';
 import huntsRaw from './fixtures/kanto-hunts.json';
-import type { FarmReadingsForEngine } from '../shared/farm';
+import type { FarmCurrent, FarmReadingsForEngine } from '../shared/farm';
 import type { AutopilotConfig } from '../shared/types';
 import { buildBrainInput, huntCache } from '../electron/autopilot/brain-input';
 import { AutopilotEngine, DEFAULT_AUTOPILOT, HUNT_OBJECTIVES, normalizeObjective } from '../electron/autopilot/engine';
@@ -11,10 +11,13 @@ import { SpeciesCatalog, parseCreatures } from '../electron/autopilot/species';
 import type { Dict } from '../electron/pokeidle/protocol';
 import { MetricsTracker, emptyEstado, mergeEstado } from '../electron/pokeidle/protocol';
 import { measured } from '../shared/farm';
+import { makeFarmView } from './farm-f1-fixtures';
 
 type Sent = Dict[];
 const OUT_TIERS = [{ tier: 1, nivelMin: 150 }, { tier: 2, nivelMin: 300 }, { tier: 3, nivelMin: 600 }];
 const HUNTS = [{ slug: 'a', nome: 'A', nivelMin: 1 }, { slug: 'b', nome: 'B', nivelMin: 10 }];
+const OUTLAND = 'outland_fixture';
+const WITH_OUTLAND = { hunts: [...HUNTS, { slug: OUTLAND, nome: 'Outland', regiao: 'outland', nivelMin: 150 }], outlandTiers: OUT_TIERS };
 
 function make(cfg: Partial<AutopilotConfig>, estado: Dict, over: Partial<ConstructorParameters<typeof AutopilotEngine>[0]> = {}, catalogs: Dict = { hunts: HUNTS, outlandTiers: OUT_TIERS }) {
   let now = 50_000_000;
@@ -61,14 +64,18 @@ describe('Outland por modo e objetivo', () => {
     xp.run(10);
     expect(xp.sent.some((m) => m.t === 'outland.tier')).toBe(false);
     expect(xp.sent.some((m) => m.t === 'hunt.select')).toBe(true);
-    const drops = make({ mode: 'full', objective: 'drops' }, { nivel: 700 });
+    const drops = make({ mode: 'full', objective: 'drops' }, { nivel: 700 }, {}, WITH_OUTLAND);
+    drops.run(1);
+    expect(drops.sent).toEqual([{ t: 'hunt.select', slug: OUTLAND }]);
+    drops.engine.onHuntChanged(OUTLAND);
     drops.run(3);
     expect(drops.sent.filter((m) => m.t === 'outland.tier')).toEqual([{ t: 'outland.tier', tier: 3 }]);
     expect(drops.engine.decision()).toMatchObject({ effectiveObjective: 'drops', precedence: 'full-progression' });
   });
 
   it('tier máximo limitado pelo estado e troca sem eco: enviado não vira aplicado', () => {
-    const t = make({ mode: 'meta-rush', objective: 'drops' }, { nivel: 700, outlandMax: 2 });
+    const t = make({ mode: 'meta-rush', objective: 'drops' }, { nivel: 700, outlandMax: 2 }, {}, WITH_OUTLAND);
+    t.engine.onHuntChanged(OUTLAND);
     t.run(5);
     expect(t.sent.filter((m) => m.t === 'outland.tier')).toEqual([{ t: 'outland.tier', tier: 2 }]); // sem reenvio sem eco
     expect(t.engine.tierEvidence()).toMatchObject({ current: null, requested: 2, allowedMax: 2, nextLevel: null }); // acima de 2 só o estado libera
@@ -84,13 +91,14 @@ describe('Outland por modo e objetivo', () => {
     expect(low.engine.status().fallback).toMatch(/nível 150 \(faltam 1\)/);
     expect(low.logs.filter((l) => l.includes('faltam 1'))).toHaveLength(1);
     expect(low.engine.decision()).toMatchObject({ requestedObjective: 'drops', effectiveObjective: 'xp', precedence: 'below-150' });
-    const ok = make({ mode: 'meta-rush', objective: 'drops' }, { nivel: 150 });
+    const ok = make({ mode: 'meta-rush', objective: 'drops' }, { nivel: 150 }, {}, WITH_OUTLAND);
+    ok.engine.onHuntChanged(OUTLAND);
     ok.run(2);
     expect(ok.sent).toContainEqual({ t: 'outland.tier', tier: 1 });
   });
 
   it('Outland legado + shiny: suspende a seleção e pede ajuste, sem envio nem mudança de permissão', () => {
-    const t = make({ mode: 'outland-farm', objective: 'shiny', manageAuto: false }, { nivel: 700 });
+    const t = make({ mode: 'outland-farm', objective: 'shiny', manageAuto: false }, { nivel: 700 }, {}, WITH_OUTLAND);
     t.run(20);
     expect(t.sent).toEqual([]);
     const st = t.engine.status();
@@ -100,6 +108,7 @@ describe('Outland por modo e objetivo', () => {
     expect(t.engine.decision()).toMatchObject({ precedence: 'objective-conflict', winner: null });
     // Ajustado o objetivo, volta à Outland legada.
     t.engine.setConfig({ ...DEFAULT_AUTOPILOT, mode: 'outland-farm', objective: 'xp', cooldownSec: 0 });
+    t.engine.onHuntChanged(OUTLAND);
     t.run(2);
     expect(t.sent).toContainEqual({ t: 'outland.tier', tier: 3 });
     expect(t.engine.status().warning).toBeNull();
@@ -110,9 +119,10 @@ describe('Outland por modo e objetivo', () => {
     t.run(10);
     expect(t.sent.some((m) => m.t === 'outland.tier')).toBe(false);
     expect(t.engine.status().fallback).toMatch(/Outland ainda não liberada no nível 20/);
-    const hi = make({ mode: 'outland-farm', objective: 'gold' }, { nivel: 700 });
+    const hi = make({ mode: 'outland-farm', objective: 'gold' }, { nivel: 700 }, {}, WITH_OUTLAND);
+    hi.engine.onHuntChanged(OUTLAND);
     hi.run(10);
-    expect(hi.sent.every((m) => m.t === 'outland.tier')).toBe(true);
+    expect(hi.sent).toEqual([{ t: 'outland.tier', tier: 3 }]);
   });
 
   it('plano do Completo nunca leva shiny à Outland nem a slug fora do catálogo', () => {
@@ -189,10 +199,10 @@ describe('cérebro: candidatas e escolha pelo objetivo (catálogo real de Kanto)
   const SQUIRTLE = { id: 11, speciesId: 7, nome: 'Squirtle', level: 30, starter: true, slot: 0, hp: 300, maxHp: 300, atk: 60, def: 60, spAtk: 60, spDef: 60, speed: 60 };
   const hunts = huntCache();
 
-  function smart(cfg: Partial<AutopilotConfig>, level = 30) {
+  function smart(cfg: Partial<AutopilotConfig>, level = 30, active = SQUIRTLE) {
     let now = 60_000_000;
     let mem = emptyMemory();
-    const estado = mergeEstado(emptyEstado(), { level, nivel: level, activeId: 11, pokemons: { 11: SQUIRTLE } });
+    const estado = mergeEstado(emptyEstado(), { level, nivel: level, activeId: 11, pokemons: { 11: active } });
     const brain = new HuntBrain({
       input: () => buildBrainInput({ estado, catalogs: { hunts: huntsRaw }, species: catalog, serverNow: now, starterFirst: true, shop: [], hunts }),
       memory: () => mem, save: (m) => { mem = m; }, now: () => now,
@@ -207,12 +217,25 @@ describe('cérebro: candidatas e escolha pelo objetivo (catálogo real de Kanto)
   }
 
   it('Squirtle: candidatas do starter vêm do catálogo pelas espécies e nunca são desconhecidas', () => {
-    const t = smart({ starter: 'squirtle' });
+    const t = smart({ starter: 'squirtle' }, 9);
     t.tick();
     const known = new Set((huntsRaw as { slug: string }[]).map((h) => h.slug));
     const first = t.sent.find((m) => m.t === 'hunt.select');
     expect(first && known.has(String(first.slug))).toBe(true);
     expect(['geodude', 'diglett', 'rhyhorn']).toContain(first!.slug);
+  });
+
+  it('Blastoise 189: sair de Geodude sem testar rotas iniciais outra vez', () => {
+    const t = smart({ starter: 'squirtle', mode: 'full', objective: 'xp' }, 189,
+      { ...SQUIRTLE, speciesId: 9, nome: 'Blastoise', level: 189, hp: 900, maxHp: 900, atk: 390, spAtk: 430, def: 400, spDef: 400 });
+    t.brain.record('graveler', 10607705, 30, 0);
+    t.engine.onHuntChanged('geodude');
+    t.tick();
+    expect(t.logs.find(l => l.includes('candidatas'))).toContain('Graveler');
+    expect(t.logs.find(l => l.includes('candidatas'))).not.toMatch(/Geodude|Diglett/);
+    expect(t.sent.find(m => m.t === 'hunt.select')?.slug).toBe('graveler');
+    t.engine.onHuntChanged('graveler');
+    expect(t.engine.status().lockUntil).not.toBeNull();
   });
 
   it('shiny com alvo ausente avisa e cai para o volume; alvo presente restringe às hunts dele', () => {
@@ -245,5 +268,53 @@ describe('cérebro: candidatas e escolha pelo objetivo (catálogo real de Kanto)
     const r = t.brain.rank()[0];
     expect(t.brain.metric(r).netGoldPerHour).toBeNull();
     expect(t.brain.metric(r).netXpPerHour).toBe(r.value);
+  });
+});
+
+
+function trialVisit(slug: string, rate: number, minutes = 30, pokemonId = 10): FarmCurrent {
+  const sample = makeFarmView('ready').current!;
+  return {
+    ...sample, slug, activeMs: minutes * 60_000, netXpPerHour: measured(rate, 'xp/h', 'event'),
+    netGoldPerHour: measured(100, 'gold/h', 'event'), killsPerHour: measured(200, 'kills/h', 'event'),
+    deathsPerHour: measured(0, 'deaths/h', 'event'),
+    context: { ...sample.context, slug, area: slug === OUTLAND ? 'outland' : 'hunt',
+      active: { ...sample.context.active!, pokemonId, speciesId: 9 }, team: [], boosts: [], automation: [] },
+  };
+}
+
+describe('Comparação automática de XP', () => {
+  it('aguarda 30 minutos comparáveis, mantém a melhor e reavalia no desbloqueio de Johto', () => {
+    let visit = trialVisit('b', 100);
+    const t = make({ mode: 'meta-rush', objective: 'xp' }, { level: 163 }, {
+      readings: () => ({ current: () => null, liveVisit: () => visit }),
+    }, WITH_OUTLAND);
+    t.engine.onHuntChanged('b');
+    t.run(1);
+    expect(t.sent).toEqual([{ t: 'hunt.select', slug: OUTLAND }]);
+    t.engine.onHuntChanged(OUTLAND);
+    visit = trialVisit(OUTLAND, 130, 29);
+    t.run(1);
+    expect(t.logs.some(l => l.includes('Outland escolhida'))).toBe(false);
+    visit = trialVisit(OUTLAND, 130);
+    t.run(2);
+    expect(t.logs.filter(l => l.includes('Outland escolhida'))).toHaveLength(1);
+    t.state.level = 200;
+    t.run(1);
+    expect(t.logs.some(l => l.includes('desbloqueio alcançado'))).toBe(true);
+  });
+
+  it('retorna à hunt de referência se a comparação for incompatível', () => {
+    let visit = trialVisit('b', 100);
+    const t = make({ mode: 'meta-rush', objective: 'xp' }, { level: 163 }, {
+      readings: () => ({ current: () => null, liveVisit: () => visit }),
+    }, WITH_OUTLAND);
+    t.engine.onHuntChanged('b');
+    t.run(1);
+    t.engine.onHuntChanged(OUTLAND);
+    visit = trialVisit(OUTLAND, 130, 30, 11);
+    t.run(1);
+    expect(t.sent).toContainEqual({ t: 'hunt.select', slug: 'b' });
+    expect(t.logs.some(l => l.includes('Outland escolhida'))).toBe(false);
   });
 });

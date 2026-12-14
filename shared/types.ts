@@ -9,9 +9,9 @@ export type AccountMode = 'visual' | 'light';
 /** 'full' = Autopilot completo: rotinas + economia + progressão (Pokédex, rotas por objetivo, build). */
 export type AutopilotMode = 'manual' | 'meta-rush' | 'outland-farm' | 'full';
 export type ConnStatus = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'terminal' | 'offline';
-export type AlertKind = 'shiny' | 'drop_raro' | 'wipe' | 'stalled' | 'session_taken' | 'sale' | 'pm' | 'no_items' | 'outbid' | 'high_grade' | 'disconnected';
+export type AlertKind = 'shiny' | 'shiny_seen' | 'drop_raro' | 'wipe' | 'stalled' | 'session_taken' | 'sale' | 'pm' | 'no_items' | 'outbid' | 'high_grade' | 'disconnected';
 export type Tab = 'dashboard' | 'view' | 'autopilot' | 'lives' | 'alerts';
-export type NavSection = 'home' | 'activity' | 'catalog' | 'vote' | 'accounts' | 'farming-twitch' | 'farming-kick' | 'extensions' | 'settings';
+export type NavSection = 'home' | 'inventory' | 'activity' | 'catalog' | 'vote' | 'accounts' | 'farming-twitch' | 'farming-kick' | 'extensions' | 'settings';
 export type AccountsLayout = 'focus' | 'grid' | 'columns';
 export type SettingsSection = 'account' | 'plan' | 'general' | 'performance' | 'notifications' | 'help' | 'about';
 export type Starter = 'squirtle' | 'charmander' | 'bulbasaur' | null;
@@ -65,6 +65,8 @@ export interface AutopilotConfig {
   wipesToQuarantine: number;
   /** O que o ranking de hunts otimiza; ausente = 'xp'. */
   objective?: HuntObjective;
+  /** Automatic goal selection after the Johto unlock in Full mode. */
+  strategicRmt?: boolean;
   /** Espécie-alvo do objetivo shiny (id da espécie); ausente ou null = sem alvo. */
   shinyTargetId?: number | null;
 }
@@ -86,6 +88,7 @@ export interface MarketConfig {
   minGoldReserve: number;
   maxSpendPerRun: number;
   autoSellDrops: boolean;
+  saleReserves?: Record<string, number>;
   autoRestockSupplies: boolean;
   /** Teto de anúncios reais por dia (horário de Brasília). */
   maxListingsPerDay: number;
@@ -96,7 +99,7 @@ export interface MarketConfig {
 export const DEFAULT_MARKET: MarketConfig = {
   enabled: false, dryRun: true, discountPct: 2, minSamples: 3, minProfitPct: 5,
   minGoldReserve: 50000, maxSpendPerRun: 100000, autoSellDrops: true, autoRestockSupplies: false,
-  maxListingsPerDay: 10, maxSpendPerDay: 200000,
+  maxListingsPerDay: 10, maxSpendPerDay: 200000, saleReserves: {},
 };
 
 export function normalizeMarket(m?: Partial<MarketConfig>): MarketConfig {
@@ -112,6 +115,8 @@ export function normalizeMarket(m?: Partial<MarketConfig>): MarketConfig {
     minProfitPct: num(m?.minProfitPct, d.minProfitPct, 0),
     minGoldReserve: Math.round(num(m?.minGoldReserve, d.minGoldReserve, 0)),
     maxSpendPerRun: Math.round(num(m?.maxSpendPerRun, d.maxSpendPerRun, 0)),
+    saleReserves: Object.fromEntries(Object.entries(m?.saleReserves ?? {}).filter(([id, qty]) =>
+      /^[1-9]\d{0,9}$/.test(id) && Number.isSafeInteger(qty) && qty >= 0).slice(0, 500)),
     autoSellDrops: bool(m?.autoSellDrops, d.autoSellDrops),
     autoRestockSupplies: bool(m?.autoRestockSupplies, d.autoRestockSupplies),
     maxListingsPerDay: Math.round(num(m?.maxListingsPerDay, d.maxListingsPerDay, 0, 20)),
@@ -157,6 +162,7 @@ export function normalizeRoutines(r?: Partial<RoutinesConfig>): RoutinesConfig {
 export interface SniperTarget { itemId: string; maxPrice: number; maxQty: number }
 
 export interface SniperConfig {
+  autoUpgrades?: boolean;
   enabled: boolean;
   /** Só registra o que compraria; não envia market.comprarLote. */
   dryRun: boolean;
@@ -186,6 +192,7 @@ export function normalizeSniper(s?: Partial<SniperConfig>): SniperConfig {
   return {
     enabled: typeof s?.enabled === 'boolean' ? s.enabled : d.enabled,
     dryRun: typeof s?.dryRun === 'boolean' ? s.dryRun : d.dryRun,
+    ...(s?.autoUpgrades === true ? { autoUpgrades: true } : {}),
     dailyGoldCap: num(s?.dailyGoldCap, d.dailyGoldCap, 0),
     minGoldReserve: num(s?.minGoldReserve, d.minGoldReserve, 0),
     intervalMin: num(s?.intervalMin, d.intervalMin, 2, 120),
@@ -512,6 +519,7 @@ export interface AutomationView {
 }
 
 export interface AccountRecord {
+  purchaseGoal?: import('./purchase-goal').PurchaseGoal;
   id: string;
   label: string;
   nick?: string;
@@ -548,6 +556,8 @@ export interface AccountRecord {
   recentCaptures?: CaptureRecord[];
   /** Central do PokeIdle: últimos drops (mais recente primeiro, até 50; o mesmo item em 10 min soma). */
   recentDrops?: DropRecord[];
+  fieldLog?: FieldLog;
+  recentShinySightings?: ShinySighting[];
   /** Última carteira e ficha lidas no Modo Leve (aparecem também no modo visual, com `at`). */
   lastWallet?: WalletView;
   lastTrainerCard?: TrainerProfileCard;
@@ -670,6 +680,8 @@ export interface CaptureView {
   market?: MarketWorth;
 }
 
+export interface ShinySighting { ts: number; count: number }
+
 export interface DropRecord { ts: number; itemId: number; name: string; qty: number }
 
 export interface DropView {
@@ -713,7 +725,20 @@ export interface TrainerCard {
 }
 
 /** Mochila e bônus do Modo Leve (estado do jogo). Horários no relógio local. */
+export interface FieldLog { since: number; counts: Record<string, number> }
+
+export interface StarterProgress {
+  kills: number;
+  target: number;
+  remaining: number;
+  killsPerHour: number | null;
+  etaMs: number | null;
+}
+
 export interface BagView {
+  starterProgress?: StarterProgress;
+  fieldSince?: number;
+  items?: { id: number; name: string; qty: number; icon?: string }[];
   gold: number | null;
   diamonds: number | null;
   orbs: number | null;
@@ -723,7 +748,7 @@ export interface BagView {
   heals: { id: number; name: string; qty: number; inUse: boolean; revive: boolean }[];
   autoBall: boolean;
   /** Time em campo, o ativo primeiro; hp null = o jogo não mandou. */
-  team: { id: number; name: string; level: number; looktype: number | null; shiny: boolean; hp: number | null; maxHp: number | null; active: boolean }[];
+  team: { starter?: boolean; fieldKills?: number; id: number; name: string; level: number; looktype: number | null; shiny: boolean; hp: number | null; maxHp: number | null; active: boolean }[];
   boosts: { key: string; kind: 'boost' | 'vip' | 'twitch' | 'kick' | 'event' | 'sacrifice'; label: string; icon: string | null; until: number | null; pausedMs: number | null }[];
   /** Multiplicador de XP total agora (treinador e pokémon) e as fontes que valem. */
   xpMult: { trainer: number; pokemon: number; sources: string[] } | null;
@@ -881,6 +906,8 @@ export interface AccountView {
   /** Último pedido de /hunt (Modo Leve): aguardando trava, enviado, confirmado ou recusado. */
   huntSwitch?: { slug: string; state: 'waiting' | 'sent' | 'confirmed' | 'failed'; message: string; retryAt: number | null; attempts: number; updatedAt: number } | null;
   automation: AutomationView;
+  purchaseGoal?: import('./purchase-goal').PurchaseGoalView;
+  strategicGoal?: import('./purchase-goal').StrategicGoal;
   progressionConfig?: ProgressionConfig;
   progression?: ProgressionView;
   /** Retrato do treinador (ao vivo ou o último salvo); null = nunca visto. */
@@ -898,6 +925,7 @@ export interface AccountView {
   goldSampleMinMs?: number;
   recentCaptures?: CaptureView[];
   recentDrops?: DropView[];
+  recentShinySightings?: ShinySighting[];
   /** Leitura do farm por visita (resumida e limitada); ausente = runtime sem o contrato. */
   farm?: FarmView;
 }
@@ -1021,6 +1049,7 @@ export interface LivesPlatformView {
   /** Diagnóstico legível do farming (mais recente primeiro). */
   notes?: { at: number; text: string }[];
   /** Resgate automático pausado (ex.: os pontos voltaram, sinal de estorno). Só volta quando o usuário retomar. */
+  verificationRequired?: boolean;
   redeemPausedReason?: string | null;
   /** O que cada vaga toca agora (na ordem das vagas). `standIn` = canal fixado offline, coberto por outro. */
   slots?: { choice: LiveSlotChoice; slug: string | null; standIn: boolean }[];
@@ -1191,6 +1220,7 @@ export interface PokeautoApi {
     set(id: string, patch: Partial<AutopilotConfig>): Promise<void>;
     /** Partes da progressão do Autopilot completo. */
     setProgression(id: string, patch: Partial<ProgressionConfig>): Promise<void>;
+    setPurchaseGoal?(id: string, goal: import('./purchase-goal').PurchaseGoalInput | null): Promise<import('./purchase-goal').PurchaseGoalResult>;
     /** Fecha a leitura atual do farm e abre outra; só mede, nunca comanda o jogo. Ausente até o runtime existir. */
     resetMeasurement?(id: string, expectedVisitId: string): Promise<ResetMeasurementResult>;
   };

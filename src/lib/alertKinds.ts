@@ -13,6 +13,7 @@ export const ALERT_KIND_UI: Record<AlertKind, { label: string; icon: PaIconName;
   outbid: { label: 'Lance superado no leilão', icon: 'market', weight: 'neutral' },
   shiny: { label: 'Shiny capturado', icon: 'shiny', weight: 'good' },
   high_grade: { label: 'Captura de nota alta', icon: 'level', weight: 'good' },
+  shiny_seen: { label: 'Shiny avistado', icon: 'shiny', weight: 'good' },
   drop_raro: { label: 'Drop raro', icon: 'drop', weight: 'good' },
   sale: { label: 'Venda no mercado', icon: 'sale', weight: 'neutral' },
   pm: { label: 'Mensagem privada', icon: 'message', weight: 'neutral' },

@@ -91,6 +91,7 @@ function phaseOf(lives: Lives, platform: LivePlatform, cfg: LivePlatformConfig, 
   if (!cfg.enabled) return { tone: 'neutral', label: 'Desligado' };
   const playing = lives.today[platform].activeSessions;
   if (playing > 0) return { tone: 'ok', label: `Farmando · ${playing} ${playing === 1 ? 'live' : 'lives'}` };
+  if (view.verificationRequired) return { tone: 'warn', label: 'Verificação necessária' };
   if (view.lastPollAt === null) return { tone: 'accent', label: 'Conferindo canais…' };
   if (view.channels.length === 0) return { tone: 'neutral', label: 'Sem canais' };
   return { tone: 'neutral', label: 'Nenhum canal ao vivo' };
@@ -103,7 +104,7 @@ function Header({ lives, platform, cfg, view }: { lives: Lives; platform: LivePl
   const [ask, setAsk] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const phase = phaseOf(lives, platform, cfg, view);
-  const updatedAt = view.lastPollAt ?? auth.checkedAt;
+  const updatedAt = view.lastPollAt;
 
   const disconnect = async () => {
     setAsk(false);
@@ -735,17 +736,34 @@ function PayoutRanking({ lives, platform, view, cfg, days }: { lives: Lives; pla
 function Notices({ lives, platform, cfg, view }: { lives: Lives; platform: LivePlatform; cfg: LivePlatformConfig; view: LivesPlatformView }) {
   const auth = lives.auth[platform];
   const redeemStatus = cfg.redeemReward && view.redeemStatus && view.redeemStatus !== view.redeemBrain?.text && view.redeemStatus !== view.redeemPausedReason ? view.redeemStatus : null;
+  const [verifyError, setVerifyError] = useState('');
+  const verify = async () => {
+    setVerifyError('');
+    try {
+      const result = await window.pokeauto.lives.connect(platform);
+      if (!result.ok) setVerifyError(result.error || 'Falha ao abrir a Twitch.');
+    } catch { setVerifyError('Não foi possível abrir a Twitch. Tente novamente.'); }
+  };
   const [syncing, setSyncing] = useState(false);
   const retry = async () => { setSyncing(true); await window.pokeauto.lives.sync(platform).catch(() => undefined); setSyncing(false); };
   return (
     <>
-      {view.redeemPausedReason && (
+      {view.verificationRequired && auth.connected ? (
+        <Banner tone="warn" title={view.pollError ? "Leitura de canais e resgates pausados" : "Coleta de baús e resgates pausados"}
+          action={<div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={() => void verify()}>{auth.pending ? 'Mostrar Twitch' : 'Abrir Twitch'}</Button>
+            <Button variant="outline" size="sm" disabled={auth.pending} onClick={() => void window.pokeauto.lives.resumeRedeem(platform)}>Já verifiquei, retomar</Button>
+          </div>}>
+          A Twitch recusou uma solicitação do PokeAuto. Abra a Twitch para conferir sua conta e concluir a verificação, se a plataforma pedir.
+          {verifyError && <span role="alert" className="block text-danger">{verifyError}</span>}
+        </Banner>
+      ) : view.redeemPausedReason && (
         <Banner
           tone="warn" title="Resgates pausados"
           action={<Button variant="outline" size="sm" onClick={() => void window.pokeauto.lives.resumeRedeem(platform)}>Retomar</Button>}
         >{view.redeemPausedReason}</Banner>
       )}
-      {auth.connected && view.pollError && (
+      {auth.connected && !view.verificationRequired && view.pollError && (
         <Banner
           tone="warn" title="Não deu para ler os canais"
           action={<Button variant="outline" size="sm" disabled={syncing} onClick={() => void retry()}><RefreshCw data-icon="inline-start" aria-hidden />Tentar de novo</Button>}

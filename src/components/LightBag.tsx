@@ -85,6 +85,13 @@ export function LightBag({ bag }: { bag: BagView }) {
                     <span>Nv <b className="pa-stat text-ink-2">{fmt(p.level)}</b></span>
                     {p.active && <span className="text-ok">em campo</span>}
                   </span>
+                  {p.starter && bag.starterProgress && (
+                    <span className="text-xs text-ink-2" title="Abates do inicial registrados pelo jogo. A estimativa usa o ritmo medido na hunt atual.">
+                      {bag.starterProgress.remaining === 0 ? 'Ao2 · meta atingida' : `Ao2 · ${fmt(bag.starterProgress.kills)}/${fmt(bag.starterProgress.target)}`}
+                      {bag.starterProgress.remaining > 0 && bag.starterProgress.etaMs !== null && ` · ~${left(bag.starterProgress.etaMs)}`}
+                    </span>
+                  )}
+                  {p.fieldKills != null && <span className="text-xs text-ink-2">{fmt(p.fieldKills)} {p.fieldKills === 1 ? 'abate observado' : 'abates observados'}</span>}
                   <HpBar hp={p.hp} maxHp={p.maxHp} />
                 </span>
               </li>

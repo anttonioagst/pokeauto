@@ -57,7 +57,7 @@ it('migrates legacy halts and does not reconnect on resume', () => {
 
 it.each(['pause', 'expire', 'dispatch'])('rechecks a throttled market read before %s', (action) => {
   const { rt, advance } = setup();
-  rt.record.market = { enabled: true, dryRun: true, autoSellDrops: true } as AccountRecord['market'];
+  rt.record.market = { ...rt.record.market!, enabled: true, dryRun: true, autoSellDrops: true, saleReserves: { 10: 0 } };
   const c = rt.client!;
   Object.assign(c.estado, { items: { 10: 2 }, gold: 100000 });
   Object.assign(c.catalogs, { itensNossos: [{ id: 10, name: 'Stone', category: 'stone', npcPrice: 500 }],

@@ -54,7 +54,7 @@ export const BUY_FIRST_DELAY_MS: [number, number] = [20_000, 40_000];
 export const MAX_PROGRESS_QUEUE = 5;
 
 /**
- * Config efetiva: no Autopilot completo ('full') as compras na loja do NPC nascem ligadas;
+ * Config efetiva: no Autopilot completo ('full') as compras na loja do NPC nascem ligadas (decisão do Antonio);
  * um liga/desliga explícito da conta vale sempre.
  */
 export function resolveEconomy(stored: Partial<EconomyConfig> | undefined, mode: AutopilotMode): EconomyConfig {
@@ -295,6 +295,7 @@ export function essentialLeft(b: Budget): number {
 }
 
 export interface Purchase {
+  goalId?: string;
   entry: ShopEntry;
   qty: number;
   cost: number;
@@ -405,6 +406,9 @@ export const purchaseText = (p: { entry: ShopEntry; qty: number; cost: number; w
 
 // ---------------------------------------------------------------- gerente por conta
 export interface EconomyDeps {
+  goalSaving?(): boolean;
+  goalPurchase?(freeGold: number): Purchase | undefined;
+  goalState?(id: string, state: 'active' | 'pending' | 'done' | 'review'): void;
   now(): number;
   estado(): Dict;
   catalogs(): { catalogoBolas?: unknown; itensNossos?: unknown; captura?: unknown };
@@ -636,6 +640,16 @@ export class EconomyManager {
 
   // ------------------------------------------------------------ API para a Progressão
   /** Gold livre para progressão agora (já descontados reserva, teto do dia e os essenciais das próximas horas). */
+  goalBudget(): { available: number; spendable: number } | null {
+    const b = this.budget();
+    if (!b) return null;
+    const essentials = essentialsReserve(this.needs(), this.deps.config().hours);
+    return {
+      available: b.gold - b.reserve - essentials,
+      spendable: Math.max(0, budgetLeft(b) - essentials),
+    };
+  }
+
   freeGold(): number {
     const b = this.budget();
     if (!b) return 0;
@@ -755,7 +769,8 @@ export class EconomyManager {
     const { orders, skipped } = planEssentials(needs, b, cfg);
     const ready = orders.filter((o) => (this.retryAt.get(supplyKey(o.entry)) ?? 0) <= now);
     let next: Purchase | undefined = ready[0];
-    if (!next && this.queue.length) {
+    if (!next && cfg.progressBuys) next = this.deps.goalPurchase?.(freeGoldForProgress(needs, b, cfg.hours));
+    if (!next && this.queue.length && !this.deps.goalSaving?.()) {
       const free = freeGoldForProgress(needs, b, cfg.hours);
       const q = this.queue[0];
       if (q.cost <= free) next = this.queue.shift();
@@ -802,11 +817,21 @@ export class EconomyManager {
     const estado = this.deps.estado();
     const goldBefore = this.gold();
     if (goldBefore === null || this.deps.ledger.shopIntent()) return;
-    this.pending = this.deps.ledger.reserveShop({ p, sentAt: now, stockBefore: stockOf(estado, p.entry), goldBefore, consumed: 0 });
+    if (p.goalId) this.deps.goalState?.(p.goalId, 'pending');
+    try {
+      this.pending = this.deps.ledger.reserveShop({ p, sentAt: now, stockBefore: stockOf(estado, p.entry), goldBefore, consumed: 0 });
+    } catch {
+      if (p.goalId) this.deps.goalState?.(p.goalId, 'review');
+      this.statusText = 'Falha ao gravar a compra. Pedido não enviado.';
+      this.deps.log('warn', this.statusText);
+      this.nextAt = now + BUY_RETRY_MS;
+      return;
+    }
     const r = this.deps.send(shopBuyMsg(p.entry, p.qty));
     if (!r.ok) {
       // Nada saiu (o gate barrou): solta a reserva sem contar como falha do jogo, como antes.
       this.pending = null;
+      if (p.goalId) this.deps.goalState?.(p.goalId, 'active');
       this.deps.ledger.settleShop(0, now);
       this.statusText = `${r.reason}.`;
       return;
@@ -827,6 +852,11 @@ export class EconomyManager {
     const delivered = stockOf(this.deps.estado(), pd.p.entry) + pd.consumed - pd.stockBefore;
     if (delivered >= pd.p.qty) { this.finish(true, ''); return; }
     const evidence = pd.receipt !== undefined || delivered > 0;
+    if (pd.p.goalId) {
+      const timeout = evidence ? BUY_RECONCILE_MS : BUY_CONFIRM_MS;
+      if (now - pd.sentAt > timeout) this.finish(false, 'entrega da meta sem confirmação', true);
+      return;
+    }
     if (evidence) { if (now - pd.sentAt >= BUY_RECONCILE_MS) this.finish(true, ''); return; }
     if (now - pd.sentAt > BUY_CONFIRM_MS) this.finish(false, 'o jogo não confirmou a compra; o custo segue reservado no teto do dia', true);
   }
@@ -838,6 +868,7 @@ export class EconomyManager {
     this.pending = null;
     const now = this.deps.now();
     const cost = pd.receipt ?? pd.p.cost;
+    if (pd.p.goalId) this.deps.goalState?.(pd.p.goalId, ok ? 'done' : 'review');
     this.deps.ledger.settleShop(ok ? cost : keepReserve ? pd.p.cost : 0, now);
     const last = this.purchases[0];
     if (ok) {
@@ -851,11 +882,11 @@ export class EconomyManager {
       // Poção comprada no lugar da escolhida (alternativa barata) só entra na lista: a escolhida com estoque segue na
       // frente. Antes as duas trocavam de lugar a cada minuto (um auto.set por minuto).
       const chosen = pd.p.entry.category === 'heal' ? this.needs().find((n) => n.role === 'potion') : undefined;
-      this.queueListFix(pd.p.entry, !chosen || chosen.entry.id === pd.p.entry.id || chosen.stock < 1);
+      if (!pd.p.goalId) this.queueListFix(pd.p.entry, !chosen || chosen.entry.id === pd.p.entry.id || chosen.stock < 1);
     } else {
       this.retryAt.set(supplyKey(pd.p.entry), now + BUY_RETRY_MS);
       if (last && last.state === 'pending') Object.assign(last, { state: 'failed', text: `${last.text} — não deu: ${why}` });
-      this.deps.log('warn', `economia: não comprei ${pd.p.qty} ${pd.p.entry.name}: ${why} (tento de novo em ${BUY_RETRY_MS / 60_000} min)`);
+      this.deps.log('warn', `economia: não comprei ${pd.p.qty} ${pd.p.entry.name}: ${why}${pd.p.goalId ? ' (meta exige revisão)' : ` (tento de novo em ${BUY_RETRY_MS / 60_000} min)`}`);
     }
   }
 

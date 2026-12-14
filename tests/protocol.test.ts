@@ -82,7 +82,7 @@ describe('XP/h', () => {
   });
 });
 
-describe('payloads do jogo', () => {
+describe('payloads reais do Hubzy', () => {
   it('k:morte selvagem soma abate, xpTreinador e drop raro 70012', () => {
     const m = new MetricsTracker(0);
     const out = m.ingestBattle({ t: 'batalha', ev: [

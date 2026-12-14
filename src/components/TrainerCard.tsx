@@ -32,9 +32,9 @@ export function TrainerHeader({ a, right, onOpen }: { a: AccountView; right?: Re
         <AccountAvatar account={a} size={44} dot={accountDot(a)} ring="border-[var(--color-slot)]" />
       </Slot>
       <span className="min-w-0 flex-1">
-        <span className="flex min-w-0 items-baseline gap-2">
-          <span className="pa-nick truncate text-lg leading-tight" title={[card.title, card.region].filter(Boolean).join(' · ') || undefined}>{a.label}</span>
-          <span className="shrink-0 text-xs text-ink-2">{accountStateLabel(a)} · {a.mode === 'light' ? 'Modo Leve' : 'Visual'}</span>
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="pa-nick truncate text-lg leading-tight" title={[a.label, card.title, card.region].filter(Boolean).join(' · ') || undefined}>{a.label}</span>
+          <span className="text-xs text-ink-2">{accountStateLabel(a)} · {a.mode === 'light' ? 'Modo Leve' : 'Visual'}</span>
         </span>
         <span className="mt-1.5 flex items-center gap-2">
           <span className="shrink-0 text-xs text-ink-2">Nv <b className="pa-stat text-sm text-ink">{card.level > 0 ? fmt(card.level) : '–'}</b></span>

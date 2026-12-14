@@ -523,6 +523,7 @@ export interface LivesManagerDeps {
 
 export class LivesManager {
   readonly farmer: LiveFarmer;
+  private readonly integrityBlockedReads = new Set<LivePlatform>();
   private auth: LivesAuthState = emptyAuth();
   private clients = new Map<LivePlatform, PlatformClient>();
   private players = new Map<string, PlayerEntry>();
@@ -629,7 +630,7 @@ export class LivesManager {
   }
 
   private async poll(p: LivePlatform): Promise<void> {
-    if (this.polling.has(p) || this.farmer.redeemPaused[p] === OFFICIAL_ACTION) return;
+    if (this.polling.has(p) || this.integrityBlockedReads.has(p)) return;
     this.polling.add(p);
     this.nextPollAt[p] = Date.now() + POLL_MS;
     const cfg = this.cfg(p);
@@ -650,8 +651,10 @@ export class LivesManager {
       const text = `Não deu para ler a ${p === 'twitch' ? 'Twitch' : 'Kick'}: ${(e as Error).message}`;
       this.farmer.applyPoll(p, { channels: [], error: text });
       this.farmer.note(p, 'pollfail', `${text}. Sem leitura não há saldo, então os pontos do dia não sobem na tela.`);
-      if (e instanceof RedemptionDenied && e.message === OFFICIAL_ACTION) this.farmer.pauseForIntegrity(p);
-      else this.clients.get(p)?.reload();
+      if (e instanceof RedemptionDenied && e.message === OFFICIAL_ACTION) {
+        this.integrityBlockedReads.add(p);
+        this.farmer.pauseForIntegrity(p);
+      } else this.clients.get(p)?.reload();
     } finally {
       this.polling.delete(p);
       this.deps.emit();
@@ -769,6 +772,7 @@ export class LivesManager {
   }
 
   resumeRedeem(p: LivePlatform): void {
+    this.integrityBlockedReads.delete(p);
     this.farmer.resumeRedeem(p);
     this.deps.store.logEvent('lives_redeem_resume', eventPayload({ platform: p }));
     this.refreshSoon(p);
@@ -1015,6 +1019,7 @@ export class LivesManager {
   }
 
   async connect(p: LivePlatform, opts?: { googleFrom?: string }): Promise<{ ok: boolean; error?: string }> {
+    const verification = p === 'twitch' && this.auth[p].connected && this.farmer.redeemPaused[p] === OFFICIAL_ACTION;
     const open = this.loginWindows.get(p);
     if (open && !open.isDestroyed()) { open.show(); open.focus(); return { ok: false, error: 'A janela de login já está aberta.' }; }
     const ses = prepareSession(session.fromPartition(AUTH_PARTITION[p]));
@@ -1025,7 +1030,7 @@ export class LivesManager {
     }
     const prefs: Electron.WebPreferences = { partition: AUTH_PARTITION[p], sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false };
     const w = new BrowserWindow({
-      width: 520, height: 720, title: LOGIN_TITLE[p], backgroundColor: '#181818', autoHideMenuBar: true,
+      width: verification ? 1080 : 520, height: 720, title: LOGIN_TITLE[p], backgroundColor: '#181818', autoHideMenuBar: true,
       minimizable: false, fullscreenable: false, webPreferences: prefs,
     });
     this.loginWindows.set(p, w);
@@ -1037,7 +1042,7 @@ export class LivesManager {
       let done = false;
       let loadFailed = false;
       const check = async () => {
-        if (done || w.isDestroyed() || this.disconnecting.has(p)) return;
+        if (verification || done || w.isDestroyed() || this.disconnecting.has(p)) return;
         const cookies = await ses.cookies.get({ url: AUTH_ORIGIN[p] }).catch(() => []);
         if (!done && !this.disconnecting.has(p) && readAuth(p, cookies).connected) {
           done = true;
@@ -1060,11 +1065,12 @@ export class LivesManager {
           resolve(a.connected ? { ok: true } : { ok: false, error: 'Login não concluído.' });
         });
       });
-      void w.loadURL(LOGIN_URL[p]).catch(() => { loadFailed = true; if (!w.isDestroyed()) w.close(); });
+      void w.loadURL(verification ? AUTH_ORIGIN[p] : LOGIN_URL[p]).catch(() => { loadFailed = true; if (!w.isDestroyed()) w.close(); });
     });
   }
 
   async disconnect(p: LivePlatform): Promise<void> {
+    this.integrityBlockedReads.delete(p);
     this.disconnecting.add(p);
     try {
       const open = this.loginWindows.get(p);

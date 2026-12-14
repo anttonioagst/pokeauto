@@ -12,13 +12,13 @@ const opts = (over: Partial<Record<string, Partial<RedeemOption>>> = {}): Redeem
   { type: 'captura', title: 'Bônus de Captura', cost: 500, balance: 2000, gainPerHour: 150, activeUntil: 0, ...over.captura },
   { type: 'shiny', title: 'Bônus de Shiny', cost: 1000, balance: 2000, gainPerHour: 150, activeUntil: 0, ...over.shiny },
 ];
-const goal = (over: Partial<RedeemGoal> = {}): RedeemGoal => ({ account: 'treinador-beta', objective: 'xp', captureTarget: null, shinyHunt: false, level: 21, ...over });
+const goal = (over: Partial<RedeemGoal> = {}): RedeemGoal => ({ account: 'trainer_alt_one', objective: 'xp', captureTarget: null, shinyHunt: false, level: 21, ...over });
 
 describe('cérebro do resgate de bônus (puro)', () => {
   it('conta subindo de nível: XP, com o porquê', () => {
     const d = decideRedeem({ now: NOW, options: opts(), goal: goal(), event: null });
     expect(d).toMatchObject({ action: 'redeem', type: 'xp' });
-    expect(d.why).toBe('XP (treinador-beta): conta subindo de nível; sem bônus de XP ativo.');
+    expect(d.why).toBe('XP (trainer_alt_one): conta subindo de nível; sem bônus de XP ativo.');
     expect(d.scores.find((s) => s.type === 'captura')!.value).toBe(0); // sem alvo de captura, captura não rende
   });
 
@@ -37,7 +37,7 @@ describe('cérebro do resgate de bônus (puro)', () => {
     expect(ev).toEqual({ xpPct: 20, until: NOW + 2 * H });
     expect(bonusValue('xp', goal(), ev, NOW).value).toBeCloseTo(1.2);
     const d = decideRedeem({ now: NOW, options: opts(), goal: goal(), event: ev });
-    expect(d.why).toBe('XP (treinador-beta): conta subindo de nível, evento de XP +20% ligado; sem bônus de XP ativo.');
+    expect(d.why).toBe('XP (trainer_alt_one): conta subindo de nível, evento de XP +20% ligado; sem bônus de XP ativo.');
     expect(parseGameEvent({ xpTreinadorPct: 0, farmPct: 30, terminaEm: NOW + H })).toBeNull(); // evento só de farm
   });
 
@@ -56,14 +56,14 @@ describe('cérebro do resgate de bônus (puro)', () => {
     // Subindo de nível com Lançar sem Parar e Shiny barato (400): XP 3,33 ativo; Shiny 2,5 = 75% → resgata Shiny.
     const d = decideRedeem({ now: NOW, options: opts({ xp: { activeUntil: NOW + H }, shiny: { cost: 400 } }), goal: goal({ shinyHunt: true }), event: null });
     expect(d).toMatchObject({ action: 'redeem', type: 'shiny' });
-    expect(d.why).toBe('Shiny (treinador-beta): caça de shiny (Lançar sem Parar em todo corpo); Bônus de XP já ativo até 16:00.');
+    expect(d.why).toBe('Shiny (trainer_alt_one): caça de shiny (Lançar sem Parar em todo corpo); Bônus de XP já ativo até 16:00.');
   });
 
   it('melhor sem saldo: guarda para ele se fica pagável logo; senão resgata a alternativa que rende', () => {
     const hunting = goal({ objective: 'capture', captureTarget: 'Bulbasaur' });
     const soon = decideRedeem({ now: NOW, options: opts({ captura: { balance: 350, gainPerHour: 120 }, xp: { balance: 350 } }), goal: hunting, event: null });
     expect(soon.action).toBe('save');
-    expect(soon.why).toBe('Guardo pontos para Bônus de Captura (treinador-beta): caçando Bulbasaur para a Pokédex; faltam 150 pontos (~1,3 h no ritmo atual).');
+    expect(soon.why).toBe('Guardo pontos para Bônus de Captura (trainer_alt_one): caçando Bulbasaur para a Pokédex; faltam 150 pontos (~1,3 h no ritmo atual).');
     // Faltam ~15 h para a Captura e o XP com evento de +100% rende 0,8/300 = 2,67 (83% dela por ponto): resgata XP.
     const far = decideRedeem({
       now: NOW, options: opts({ captura: { balance: 350, gainPerHour: 10 }, xp: { balance: 350 } }), goal: hunting,
@@ -88,7 +88,7 @@ describe('cérebro do resgate com dados medidos', () => {
 
   it('sem ritmo medido no canal, o prazo usa o ritmo típico e diz isso', () => {
     const d = decideRedeem({ now: NOW, options: opts({ captura: { balance: 350, gainPerHour: 320, gainEstimated: true } }), goal: goal({ objective: 'capture', captureTarget: 'Bulbasaur' }), event: null });
-    expect(d.why).toBe('Guardo pontos para Bônus de Captura (treinador-beta): caçando Bulbasaur para a Pokédex; faltam 150 pontos (~0,5 h no ritmo típico da plataforma).');
+    expect(d.why).toBe('Guardo pontos para Bônus de Captura (trainer_alt_one): caçando Bulbasaur para a Pokédex; faltam 150 pontos (~0,5 h no ritmo típico da plataforma).');
   });
 });
 
@@ -119,7 +119,7 @@ describe('LiveFarmer com "Automático (inteligente)"', () => {
     f.sync([estado()], [], [goal({ objective: 'capture', captureTarget: 'Charmeleon' })]);
     const plan = f.nextRedeem('twitch', pcfg({ redeemReward: REDEEM_AUTO }), 'eu');
     expect(plan).toMatchObject({ action: 'redeem', slug: 'a1', type: 'captura', reward: cap });
-    if (plan.action === 'redeem') expect(plan.why).toBe('Captura (treinador-beta): caçando Charmeleon para a Pokédex; sem bônus de Captura ativo.');
+    if (plan.action === 'redeem') expect(plan.why).toBe('Captura (trainer_alt_one): caçando Charmeleon para a Pokédex; sem bônus de Captura ativo.');
     const v = f.view({ twitch: pcfg({ redeemReward: REDEEM_AUTO }), kick: pcfg() }).platforms.twitch.redeemBrain!;
     expect(v).toMatchObject({ action: 'redeem', type: 'captura' });
     expect(v.scores.map((s) => s.type)).toEqual(['captura', 'xp', 'shiny']);

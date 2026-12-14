@@ -1,4 +1,4 @@
-import { Archive, Bell, ChevronDown, Home, LayoutGrid, PanelLeft, Plus, Power, Puzzle, RotateCcw, Settings, ThumbsUp } from 'lucide-react';
+import { Backpack, Archive, Bell, ChevronDown, Home, LayoutGrid, PanelLeft, Plus, Power, Puzzle, RotateCcw, Settings, ThumbsUp } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import type { LivePlatform, NavSection, Snapshot } from '../../shared/types';
 import { AccountAvatar } from './AccountAvatar';
@@ -174,6 +174,7 @@ export function Sidebar({ snap, section, onNavigate, onAdd, unread }: {
       <nav aria-label="Principal" className="flex min-h-0 flex-1 flex-col px-3 pb-3 pt-3">
         <div className="flex shrink-0 flex-col gap-0.5">
           <NavButton collapsed={collapsed} icon={<Home {...filled} />} label="Início" active={section === 'home'} onClick={nav('home')} />
+          <NavButton collapsed={collapsed} icon={<Backpack size={18} />} label="Drops e mochila" active={section === 'inventory'} onClick={nav('inventory')} />
           <NavButton collapsed={collapsed} icon={<Bell {...filled} />} label="Atividade" active={section === 'activity'} onClick={nav('activity')} trailing={!collapsed && <CountBadge n={unread} />} />
           <NavButton collapsed={collapsed} icon={<LayoutGrid {...filled} />} label="Catálogo" active={section === 'catalog'} onClick={nav('catalog')} />
           <NavButton collapsed={collapsed} icon={<ThumbsUp {...filled} />} label="Votar" active={section === 'vote'} onClick={nav('vote')} />

@@ -289,6 +289,11 @@ export class PokeIdleClient extends EventEmitter {
           pedrasEvolucao: msg.pedrasEvolucao,
           multHpSelvagem: msg.multHpSelvagem,
           multDanoSelvagem: msg.multDanoSelvagem,
+          bossesCatalogo: msg.bossesCatalogo,
+          bossesJogaveis: msg.bossesJogaveis,
+          tiposBoost: msg.tiposBoost,
+          chanceShiny: msg.chanceShiny,
+          chanceBossToken: msg.chanceBossToken,
         };
         const est = msg.estado && typeof msg.estado === 'object' ? (msg.estado as Dict) : {};
         this.estado = mergeEstado(emptyEstado(), { ...est, cheio: true });

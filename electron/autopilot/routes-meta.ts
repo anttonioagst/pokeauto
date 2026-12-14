@@ -168,6 +168,10 @@ export function normalizeOutland(raw: unknown): OutlandTier[] {
   return out.sort((a, b) => a.tier - b.tier);
 }
 
+// The official client uses legacy values 1–8 or the current ladder 101–140.
+export const knownOutlandTier = (tier: number): boolean =>
+  Number.isInteger(tier) && ((tier >= 1 && tier <= 8) || (tier >= 101 && tier <= 140));
+
 /** Maior tier de Outland liberado para o nível dado (`maxTier` opcional vem do estado). */
 export function pickOutlandTier(level: number, rawTiers: unknown, maxTier?: number | null): number | null {
   const parsed = normalizeOutland(rawTiers);

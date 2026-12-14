@@ -26,3 +26,10 @@ it('requires consent for token use and later raid reactivation', () => {
   expect(spendingWarning(real, { kind: 'Raid', patch: { raid: true } })).toContain('1 Boss Token');
   expect(spendingWarning(real, { kind: 'Raid', patch: { raidSpendToken: false } })).toBeNull();
 });
+
+it('confirms automatic upgrades separately from listing permissions', () => {
+  const sniper = { ...account.automation.sniper, dryRun: false };
+  const real = { ...account, automation: { ...account.automation, sniper } };
+  expect(spendingWarning(real, { kind: 'Rotom Sniper', patch: { autoUpgrades: true } })).toContain('fragmentos');
+  expect(spendingWarning(real, { kind: 'Rotom Sniper', patch: { autoUpgrades: false } })).toBeNull();
+});

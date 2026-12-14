@@ -5,7 +5,7 @@ import { FARM_LIMITS } from '../../shared/farm';
 import type { AutopilotConfig, DecisionLog, EngineStatus, HuntMetric, HuntObjective } from '../../shared/types';
 import { parseShop, stockOf, supplyKey } from '../automation/shop';
 import { pacoteAutoSet } from '../automation/game-rules';
-import { type HuntEntry, parseHuntCatalog } from '../automation/pokedex';
+import { type HuntEntry, huntRequirement, parseHuntCatalog } from '../automation/pokedex';
 import type { Catalogs, Dict, EstadoState, MetricsTracker } from '../pokeidle/protocol';
 import {
   type FarmPlan, battleUseOf, normalizeObjectiveValue, normalizeShinyTargetId, objectivePt, planFarm, planRouteAllowed,
@@ -13,7 +13,11 @@ import {
 } from './farm-policy';
 import type { HuntBrain, RankedHunt } from './hunt-brain';
 import { computeRisk, objectiveValue, pickBestHuntSwitch, rankHunts, rankRoutesWith } from './ranking';
-import { normalizeHunts, pickMetaCandidates, pickOutlandTier, playerLevel, seasonKey } from './routes-meta';
+import { knownOutlandTier, LEVEL_MILESTONES, normalizeHunts, pickMetaCandidates, pickOutlandTier, playerLevel, seasonKey } from './routes-meta';
+
+import {
+  comparableXpFarm, outlandWinsXp, priorXpFarm, OUTLAND_ARRIVAL_MAX_MS, OUTLAND_TRIAL_MAX_MS, type ComparableXpFarm,
+} from './outland-comparison';
 
 export { normalizeFarmObjective, normalizeShinyTargetId } from './farm-policy';
 
@@ -138,6 +142,8 @@ export const STEP_DOWN_WINDOW_MS = 30 * 60_000;
 
 /** Com o time caindo, o benchmark só mede hunts até esta fração do nível do treinador. */
 export const EASY_LEVEL_SHARE = 0.6;
+/** Only explore within 20% of a recent, safe XP baseline. */
+const XP_BENCHMARK_SHARE = 0.8;
 export const easierLevel = (level: number): number => Math.max(1, Math.floor(level * EASY_LEVEL_SHARE));
 
 const isObj = (v: unknown): v is Dict => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -243,6 +249,33 @@ export class AutopilotEngine {
   private huntsRef: unknown = undefined;
   private huntCache: { raw: unknown; list: HuntEntry[] } | null = null;
   private lastPlan: FarmPlan | null = null;
+  private purchaseGoal = false;
+  private strategicObjective: HuntObjective | null = null;
+
+  setStrategicObjective(objective: HuntObjective | null): void {
+    if (objective === this.strategicObjective) return;
+    this.strategicObjective = objective;
+    this.outlandTrial = null;
+    this.closeLock();
+    this.resetPhase();
+  }
+
+  canTryOutland(): boolean {
+    const { level, tier } = this.outlandNow(this.deps.getEstado());
+    return tier !== null && !!this.outlandCandidate(level, this.deps.now());
+  }
+  private outlandTrial: {
+    baseline: ComparableXpFarm; from: string; to: string; tier: number; season: string;
+    nextUnlock: number | undefined; startedAt: number; arrivedAt: number | null; won: boolean;
+  } | null = null;
+  private testedOutland = new Set<number>();
+
+  setPurchaseGoalActive(active: boolean): void {
+    if (this.purchaseGoal === active) return;
+    this.purchaseGoal = active;
+    if (active) this.outlandTrial = null;
+    this.revalidatePending(active ? 'meta de compra ativa' : 'objetivo da conta retomado');
+  }
 
   constructor(private deps: EngineDeps, private cfg: AutopilotConfig) {
     this.applyAntiCfg();
@@ -250,9 +283,10 @@ export class AutopilotEngine {
 
   setConfig(cfg: AutopilotConfig): void {
     const modeChanged = cfg.mode !== this.cfg.mode;
-    const objChanged = normalizeObjectiveValue(cfg.objective) !== this.objective || this.targetOf(cfg) !== this.shinyTarget;
+    const objChanged = normalizeObjectiveValue(cfg.objective) !== normalizeObjective(this.cfg.objective) || this.targetOf(cfg) !== this.shinyTarget;
     this.cfg = cfg;
     this.applyAntiCfg();
+    if (modeChanged || objChanged) this.outlandTrial = null;
     if (modeChanged) this.resetPhase();
     else if (objChanged) this.revalidatePending(`objetivo agora ${objectivePt(this.objective)}${this.shinyTarget !== null ? ` (alvo #${this.shinyTarget})` : ''}`);
     this.lastAutoSent = '';
@@ -300,7 +334,7 @@ export class AutopilotEngine {
   }
 
   /** Espécie-alvo do shiny (só com objetivo shiny). */
-  private get shinyTarget(): number | null { return this.targetOf(this.cfg); }
+  private get shinyTarget(): number | null { return this.strategicObjective ? null : this.targetOf(this.cfg); }
 
   private applyAntiCfg(): void {
     this.anti.configure(this.cfg.wipesToQuarantine, this.cfg.quarantineMin * 60_000);
@@ -404,6 +438,7 @@ export class AutopilotEngine {
 
   /** O runtime pode sinalizar a queda de imediato. A troca de tracker também interrompe a janela. */
   onDisconnect(): void {
+    this.outlandTrial = null;
     this.lockMark = null;
     this.huntSlug = null;
     this.lastSample = null;
@@ -474,6 +509,7 @@ export class AutopilotEngine {
     this.measureStart = null;
     const slug = this.huntSlug;
     if (slug) this.huntDeaths.set(slug, (this.huntDeaths.get(slug) ?? 0) + 1);
+    if (slug && this.outlandTrial?.to === slug) this.endOutlandTrial('Nocaute durante a comparação da Outland.');
     if (!slug || this.cfg.mode === 'manual') return;
     this.brainWipe(slug);
     if (this.anti.record(slug, now)) {
@@ -527,7 +563,7 @@ export class AutopilotEngine {
     this.log('quarantine', `Hunt ${slug} parada há ${idleMin} min sem XP: fora do ranking por ${Math.round(ms / 60_000)} min, trocando de hunt.`);
   }
 
-  private get objective(): HuntObjective { return normalizeObjective(this.cfg.objective); }
+  private get objective(): HuntObjective { return this.purchaseGoal ? 'gold' : this.strategicObjective ?? normalizeObjective(this.cfg.objective); }
 
   /** Objetivo que ordena as hunts agora: drops sem Outland liberada espera em hunt normal pelo XP. */
   private get rankObjective(): HuntObjective { return this.lastPlan?.effective ?? this.objective; }
@@ -775,7 +811,7 @@ export class AutopilotEngine {
     else this.lastSample = null;
     // No Autopilot completo a Progressão é dona dos campos de bola do auto.set (captura por alvo).
     if (this.cfg.mode !== 'full') this.maybeSendAuto(estado);
-    const route = this.cfg.mode === 'full' ? this.deps.route?.() ?? null : null;
+    const route = this.cfg.mode === 'full' && !this.purchaseGoal && !this.strategicObjective ? this.deps.route?.() ?? null : null;
     const plan = this.plan(estado, route !== null);
     // Manual só recomenda (decision()); escolher objetivo nunca liga automação.
     if (this.cfg.mode === 'manual') { this.phase = 'idle'; return; }
@@ -794,7 +830,7 @@ export class AutopilotEngine {
     if (this.tickCentro(now, estado)) return;
     if (this.cfg.mode === 'meta-rush') {
       if (plan.arena === 'outland') this.tickOutland(now, estado);
-      else { this.leaveOutlandPhase(); this.tickMeta(now, estado); }
+      else if (!this.tickOutlandComparison(now, estado)) { this.leaveOutlandPhase(); this.tickMeta(now, estado); }
     } else if (this.cfg.mode === 'full') this.tickFull(now, estado, plan, route);
     else this.tickOutland(now, estado);
   }
@@ -987,6 +1023,7 @@ export class AutopilotEngine {
       if (brain) this.tickCeiling(brain);
       this.log('info', `Lock até ${new Date(this.lockUntil ?? now).toISOString()} expirou: novo benchmark`);
       this.phase = 'benchmarking';
+      this.roundCands = fresh;
       this.lockUntil = null;
       this.benchIdx = 0;
       this.bench = {};
@@ -1039,7 +1076,7 @@ export class AutopilotEngine {
   /**
    * Candidatas do cérebro pelo objetivo (não só por XP): XP usa a escolha do cérebro (degraus perto do teto); ouro,
    * shiny e drops pegam as de maior valor no objetivo entre as viáveis sem risco alto. Shiny com alvo fica nas hunts
-   * onde ele aparece; alvo ausente avisa e cai para o volume de abates. As do starter entram na frente.
+   * onde ele aparece; alvo ausente avisa e cai para o volume de abates. A preferência inicial só vale para XP nos níveis 1 a 9.
    */
   private objectiveCandidates(brain: HuntBrain, ranked: RankedHunt[], level: number): string[] {
     const obj = this.rankObjective;
@@ -1052,6 +1089,14 @@ export class AutopilotEngine {
         .sort((a, b) => b.v - a.v).slice(0, 3).map((x) => x.slug);
     }
     if (!base.length) base = brain.candidates(ranked).map((r) => r.slug);
+    if (obj === 'xp') {
+      // Keep exploration near a proven safe route. Never use XP to filter a different objective.
+      const proven = ranked.find(r => r.viable && r.risk !== 'high' && r.value > 0 && r.measured && brain.fresh(r.slug));
+      if (proven) {
+        const competitive = new Set(ranked.filter(r => r.viable && r.risk !== 'high' && r.value >= proven.value * XP_BENCHMARK_SHARE).map(r => r.slug));
+        return [...new Set([...base.filter(slug => competitive.has(slug)), proven.slug])];
+      }
+    }
     return this.withStarter(base, ranked, level);
   }
 
@@ -1073,7 +1118,7 @@ export class AutopilotEngine {
    * Ficam de fora as bloqueadas: quarentena, teto, imunidade (sem dano), risco alto e hunt fora do catálogo.
    */
   private withStarter(base: string[], ranked: RankedHunt[] | null, level: number): string[] {
-    if (!this.cfg.starter) return base;
+    if (!this.cfg.starter || level >= 10 || this.rankObjective !== 'xp') return base;
     const byslug = ranked ? new Map(ranked.map((r) => [r.slug, r])) : null;
     const extra = starterCandidates(this.hunts(), this.cfg.starter, level).filter((c) => {
       if (!this.allowed(c.slug) || !this.inCatalog(c.slug)) return false;
@@ -1178,6 +1223,104 @@ export class AutopilotEngine {
     return best;
   }
 
+  isOutlandHunt(slug: string): boolean {
+    return /^outland/i.test(slug) || this.hunts().some(h => h.slug === slug && h.area === 'outland');
+  }
+
+  private outlandCandidate(level: number, now: number): HuntEntry | null {
+    const available = this.hunts().filter(h => h.area === 'outland' && huntRequirement(h) <= level
+      && !this.anti.isQuarantined(h.slug, now));
+    const brain = this.smartBrain();
+    if (!brain) return available[0] ?? null;
+    const ranks = brain.rank({ area: 'outland', ignoreCeiling: true });
+    const best = ranks.find(r => r.viable && r.risk !== 'high' && available.some(h => h.slug === r.slug));
+    return available.find(h => h.slug === best?.slug) ?? null;
+  }
+
+  private endOutlandTrial(reason: string, returnToBaseline = true): void {
+    const trial = this.outlandTrial;
+    if (!trial) return;
+    this.outlandTrial = null;
+    this.resetPhase();
+    if (returnToBaseline && this.routeUsable(trial.from)) this.requestLock(trial.from, 'volta da comparação da Outland');
+    this.log('info', reason);
+  }
+
+  /** One measured comparison per unlocked tier. The regular XP objective is kept throughout. */
+  private tickOutlandComparison(now: number, estado: EstadoState): boolean {
+    if (this.objective !== 'xp') return false;
+    const readings = this.deps.readings?.();
+    const visit = readings?.liveVisit?.();
+    const { level, tier } = this.outlandNow(estado);
+    const season = seasonKey(now);
+    let trial = this.outlandTrial;
+    if (!trial) {
+      if (!this.huntSlug || tier === null || this.testedOutland.has(tier)
+        || (this.lockUntil ?? 0) > now || this.deps.struggling?.()) return false;
+      const current = this.huntSlug;
+      const onOutland = this.isOutlandHunt(current);
+      if (!visit || visit.slug !== current) {
+        return onOutland && this.deps.metrics.startedAt + 60_000 > now;
+      }
+      const currentBaseline = !onOutland ? comparableXpFarm(visit) : null;
+      const prior = onOutland ? priorXpFarm(readings?.previousVisits?.() ?? [], visit.context, now) : null;
+      const baseline = currentBaseline ?? prior?.baseline;
+      if (!baseline) return false;
+      const to = onOutland ? current : this.outlandCandidate(level, now)?.slug;
+      if (!to || (!onOutland && !this.switchHunt(to, 'comparar XP com a melhor candidata da Outland'))) return false;
+      trial = {
+        baseline, from: prior?.slug ?? current, to, tier, season,
+        nextUnlock: LEVEL_MILESTONES.find(unlock => unlock > level), startedAt: now, arrivedAt: onOutland ? now : null, won: false,
+      };
+      this.testedOutland.add(tier);
+      this.outlandTrial = trial;
+      this.log('info', 'Comparando a Outland por 30 min de farm ativo com a última rota medida.');
+      return true;
+    }
+    if (trial.nextUnlock !== undefined && level >= trial.nextUnlock) {
+      this.endOutlandTrial('Nível de desbloqueio alcançado. Comparando as novas hunts de XP.', false);
+      return false;
+    }
+    if (tier !== trial.tier || season !== trial.season
+      || this.anti.isQuarantined(trial.to, now) || this.deps.struggling?.()) {
+      this.endOutlandTrial('Condições ou desbloqueios mudaram. Reavaliando a rota de XP.');
+      return true;
+    }
+    if (this.huntSlug !== trial.to) {
+      if (trial.arrivedAt !== null || now - trial.startedAt >= OUTLAND_ARRIVAL_MAX_MS) {
+        this.endOutlandTrial('A comparação da Outland ficou sem visita confirmada.');
+      }
+      return true;
+    }
+    trial.arrivedAt ??= now;
+    this.phase = 'outland';
+    this.targetSlug = trial.to;
+    this.applyOutlandTier(now, tier);
+    const comparable = visit?.slug === trial.to ? comparableXpFarm(visit) : null;
+    if (comparable && outlandWinsXp(trial.baseline, comparable)) {
+      if (!trial.won) {
+        trial.won = true;
+        const fmt = (value: number | null) => value === null ? 'indisponível' : Math.round(value).toLocaleString('pt-BR');
+        this.log('outland', `Outland escolhida: XP líquido/h ${fmt(trial.baseline.xpPerHour)} → ${fmt(comparable.xpPerHour)}. Gold líquido/h ${fmt(comparable.goldPerHour)}, abates/h ${fmt(comparable.killsPerHour)}.`);
+      }
+    } else if (comparable || trial.won || now - trial.arrivedAt >= OUTLAND_TRIAL_MAX_MS) {
+      this.endOutlandTrial('A Outland não comprovou ganho de 10% em XP líquido/h em condições comparáveis. Retomando a hunt de referência.');
+    }
+    return true;
+  }
+
+  private applyOutlandTier(now: number, tier: number): void {
+    const reported = this.deps.getEstado().outlandTier;
+    if (typeof reported === 'number' && knownOutlandTier(reported)) this.confirmedTier = reported;
+    if (this.confirmedTier === tier || this.lastOutlandSent === tier
+      || now - this.lastSwitch < this.cfg.cooldownSec * 1000 || (this.deps.huntLock?.().ms ?? 0) > 0) return;
+    if (this.deps.send({ t: 'outland.tier', tier })) {
+      this.lastOutlandSent = tier;
+      this.lastSwitch = now;
+      this.log('outland', `outland.tier → ${tier}`);
+    }
+  }
+
   private tickOutland(now: number, estado: EstadoState): void {
     const level = playerLevel(estado);
     const maxTier = typeof estado.outlandMax === 'number' ? estado.outlandMax : typeof estado.outlandLiberado === 'number' ? estado.outlandLiberado : null;
@@ -1209,11 +1352,16 @@ export class AutopilotEngine {
     }
     this.phase = 'outland';
     this.warning = null;
-    if (this.lastOutlandSent !== tier && now - this.lastSwitch >= this.cfg.cooldownSec * 1000 && (this.deps.huntLock?.().ms ?? 0) <= 0) {
-      if (this.deps.send({ t: 'outland.tier', tier })) {
-        this.lastOutlandSent = tier;
-        this.lastSwitch = now;
-        this.log('outland', `outland.tier → ${tier}`);
+    const onOutland = this.huntSlug !== null && this.isOutlandHunt(this.huntSlug);
+    if (onOutland && this.huntSlug && !this.anti.isQuarantined(this.huntSlug, now)) {
+      this.applyOutlandTier(now, tier);
+    } else {
+      const candidate = this.outlandCandidate(level, now);
+      if (candidate) this.switchHunt(candidate.slug, 'entrando em uma hunt da Outland');
+      else {
+        this.leaveOutlandPhase();
+        this.warnOnce('no-outland-hunt', 'Sem hunt segura da Outland no catálogo. Continuo nas hunts comuns.');
+        this.tickMeta(now, estado);
       }
     }
     this.checkSupplies(now, estado);
@@ -1270,7 +1418,7 @@ export class AutopilotEngine {
   decision(): RouteDecision {
     const now = this.deps.now();
     const estado = this.deps.getEstado();
-    const route = this.cfg.mode === 'full' ? this.deps.route?.() ?? null : null;
+    const route = this.cfg.mode === 'full' && !this.purchaseGoal && !this.strategicObjective ? this.deps.route?.() ?? null : null;
     const plan = this.plan(estado, route !== null && this.routeUsable(route.slug));
     const o = this.outlandNow(estado);
     const brain = this.smartBrain();
@@ -1346,7 +1494,7 @@ export class AutopilotEngine {
       quarantined: this.anti.list(now),
       seasonKey: this.season || seasonKey(now),
       warning: this.warning,
-      fallback: this.outlandFallback ? this.fallbackNote : this.planNote ?? (this.easy ? 'Time caindo no Centro: caçando em hunts mais fáceis até ele aguentar.' : null),
+      fallback: this.outlandTrial ? (this.outlandTrial.won ? 'Outland escolhida pelo XP líquido medido.' : 'Comparando a Outland com a hunt de referência por 30 min.') : this.outlandFallback ? this.fallbackNote : this.planNote ?? (this.easy ? 'Time caindo no Centro: caçando em hunts mais fáceis até ele aguentar.' : null),
       ...(this.inCentro ? { inCenter: true } : {}),
       brain: this.deps.brain?.()?.view() ?? null,
       huntRanking: rankHunts([...this.huntTotals.keys()].map((s) => this.metricOf(s)).filter((m): m is RouteMetric => m !== null && m.minutes > 0), this.rankObjective),

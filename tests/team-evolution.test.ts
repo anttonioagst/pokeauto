@@ -1,5 +1,5 @@
 // Evoluir sozinho e treinar o time (roadmap item 26), as duas desligadas por padrão.
-// Cenário real (fixture anonimizada): treinador-demo, treinador Nv 43, Squirtle inicial evoluiu para
+// Cenário real (accounts.json/events.ndjson, 2026-12-11): trainer_main, treinador Nv 43, Squirtle inicial evoluiu para
 // Wartortle no Nv 40–41 (o XP/h medido em Rhyhorn foi de ~360 mil para ~1 milhão) e capturou um Rhyhorn Nv 30.
 import { describe, expect, it } from 'vitest';
 import species from './fixtures/kanto-species.json';

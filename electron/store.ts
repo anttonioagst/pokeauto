@@ -1,3 +1,4 @@
+import { readPurchaseGoal } from '../shared/purchase-goal';
 import { redact } from './crash-log';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +15,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     enabled: false,
     webhookUrl: '',
     minGradeAlert: DEFAULT_MIN_GRADE,
-    kinds: { shiny: true, drop_raro: true, wipe: true, stalled: true, session_taken: true, sale: false, pm: true, no_items: true, outbid: true, high_grade: true, disconnected: true } satisfies Record<AlertKind, boolean>,
+    kinds: { shiny: true, shiny_seen: false, drop_raro: true, wipe: true, stalled: true, session_taken: true, sale: false, pm: true, no_items: true, outbid: true, high_grade: true, disconnected: true } satisfies Record<AlertKind, boolean>,
   },
   lives: {
     platforms: {
@@ -262,10 +263,11 @@ export class Store {
     const defaults = structuredClone(DEFAULT_AUTOPILOT);
     // Farm history: whitelisted and capped on load; a damaged one is dropped, never blocks the account.
     const farmHistory = a.farmHistory === undefined ? undefined : sanitizeFarmHistory(a.farmHistory, a.id) ?? undefined;
-    const { farmHistory: _stored, ...rest } = a;
+    const { farmHistory: _stored, purchaseGoal, ...rest } = a;
     return {
       ...(rest as T),
       ...(farmHistory ? { farmHistory } : {}),
+      purchaseGoal: readPurchaseGoal(purchaseGoal),
       // Registro antigo sem o campo = ligada.
       active: a.active !== false,
       token: a.token ? this.safeDecrypt(a.token) : undefined,

@@ -263,7 +263,7 @@ export interface DropCandidate { itemId: string; name: string; qty: number; npcP
  * Drops que valem consultar no mercado: quantidade livre (sem os travados pela automação),
  * fora das categorias de insumo e das bloqueadas, ordenados pelo valor no NPC.
  */
-export function pickMarketDrops(estado: Obj, catalog: CatalogItem[], opts: { limit: number; blockedCategories?: string[]; tradable?: Set<string> }): DropCandidate[] {
+export function pickMarketDrops(estado: Obj, catalog: CatalogItem[], opts: { limit: number; blockedCategories?: string[]; tradable?: Set<string>; reserves?: Record<string, number> }): DropCandidate[] {
   const items = obj(estado.items) ?? {};
   const locked = obj(obj(estado.automation)?.itensPresos) ?? {};
   const blocked = new Set(opts.blockedCategories ?? []);
@@ -271,8 +271,11 @@ export function pickMarketDrops(estado: Obj, catalog: CatalogItem[], opts: { lim
   const out: DropCandidate[] = [];
   for (const [id, q] of Object.entries(items)) {
     const total = Math.floor(fin(q) ?? 0);
-    const free = total - Math.min(total, Math.max(0, Math.floor(fin(locked[id]) ?? 0)));
     const c = byId.get(id);
+    const reserve = opts.reserves?.[id];
+    const buildMaterial = c && /stone|pedra|evolu|mega|fragment|refino|tm disk|crystal|cristal/i.test(`${c.name} ${c.category}`);
+    if (opts.reserves && buildMaterial && reserve === undefined) continue;
+    const free = total - Math.max(reserve ?? 0, Math.max(0, Math.floor(fin(locked[id]) ?? 0)));
     if (!c || free < 1 || SUPPLY_CATEGORIES.has(c.category) || blocked.has(c.category)) continue;
     if (opts.tradable && !opts.tradable.has(id)) continue; // drop de Pokémon (Bug Wing etc.) não pode ser anunciado
     out.push({ itemId: id, name: c.name, qty: free, npcPrice: c.npcPrice, category: c.category });

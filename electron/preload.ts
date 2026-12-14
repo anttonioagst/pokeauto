@@ -76,6 +76,7 @@ const api: PokeautoApi & { subscribeState: Subscribe } = {
   autopilot: {
     set: (id, patch) => ipcRenderer.invoke('autopilot:set', id, patch),
     setProgression: (id, patch) => ipcRenderer.invoke('autopilot:setProgression', id, patch),
+    setPurchaseGoal: (id, goal) => ipcRenderer.invoke('autopilot:setPurchaseGoal', id, goal),
     resetMeasurement: (id, expectedVisitId) => ipcRenderer.invoke('autopilot:resetMeasurement', id, expectedVisitId),
   },
   lives: {

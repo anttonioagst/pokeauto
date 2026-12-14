@@ -429,7 +429,7 @@ export class HuntBrain {
   }
 
   /** Todas as hunts liberadas (até o teto), da melhor para a pior. */
-  rank(opts: { exclude?: (slug: string) => boolean; ignoreCeiling?: boolean } = {}): RankedHunt[] {
+  rank(opts: { exclude?: (slug: string) => boolean; ignoreCeiling?: boolean; area?: 'outland' } = {}): RankedHunt[] {
     const input = this.deps.input();
     if (!input) return [];
     const me = this.fighter(input);
@@ -442,7 +442,7 @@ export class HuntBrain {
     const out: RankedHunt[] = [];
     for (const h of input.hunts) {
       // Libera pelo requisito do treinador; o teto (dificuldade) vale sobre o nível do mob.
-      if (h.area === 'outland' || huntRequirement(h) > input.trainerLevel || (cap !== null && h.level > cap) || opts.exclude?.(h.slug)) continue;
+      if ((h.area === 'outland') !== (opts.area === 'outland') || huntRequirement(h) > input.trainerLevel || (cap !== null && h.level > cap) || opts.exclude?.(h.slug)) continue;
       const est = estimateHunt(h, me.f, input, alpha);
       if (!est) continue;
       const m = measuredFor(mem, h.slug, me.speciesId, me.f.level, now, key, input.xpMult.trainer);
@@ -510,10 +510,20 @@ export class HuntBrain {
 
   deathCost(): number { return this.deps.input()?.deathXpCost ?? 0; }
 
+  private windowBoost: { context: string; trainer: number; pokemon: number } | undefined;
+
   measurementKey(): string | null {
     const i = this.deps.input();
     if (!i || !i.active || i.inField === null) return null;
-    return JSON.stringify([conditions(i, i.inField ?? i.active), i.xpMult.trainer, i.xpMult.pokemon]);
+    // XP is rounded per kill. Compare to the window baseline, not the last kill,
+    // so rounding noise cannot restart a benchmark and gradual changes still count.
+    const context = conditions(i, i.inField ?? i.active);
+    const prev = this.windowBoost;
+    const changed = (base: number, value: number) => Math.abs(value - base) > Math.abs(base) * 0.01;
+    if (!prev || prev.context !== context || changed(prev.trainer, i.xpMult.trainer) || changed(prev.pokemon, i.xpMult.pokemon)) {
+      this.windowBoost = { context, trainer: i.xpMult.trainer, pokemon: i.xpMult.pokemon };
+    }
+    return JSON.stringify(this.windowBoost);
   }
 
   /** Guarda uma medição (benchmark ou bloco). */

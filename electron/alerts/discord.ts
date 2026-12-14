@@ -2,12 +2,12 @@ import type { AlertEntry, AlertKind, AppConfig } from '../../shared/types';
 
 const COLORS: Record<AlertKind, number> = {
   no_items: 0xe67e22, outbid: 0xe67e22, high_grade: 0xf5c518, disconnected: 0xc0392b,
-  shiny: 0xf5c518, drop_raro: 0x9b59ff, wipe: 0xe74c3c, stalled: 0xe67e22,
+  shiny: 0xf5c518, shiny_seen: 0xf5c518, drop_raro: 0x9b59ff, wipe: 0xe74c3c, stalled: 0xe67e22,
   session_taken: 0xc0392b, sale: 0x2ecc71, pm: 0x3498db,
 };
 const TITLES: Record<AlertKind, string> = {
   no_items: 'Auto-hunt sem itens', outbid: 'Lance superado', high_grade: 'Captura de nota alta', disconnected: 'Conta desconectada',
-  shiny: '✨ Shiny capturado', drop_raro: '💎 Drop raro', wipe: '💀 Wipe', stalled: '⏸️ Conta parada',
+  shiny: '✨ Shiny capturado', shiny_seen: 'Shiny avistado', drop_raro: '💎 Drop raro', wipe: '💀 Wipe', stalled: '⏸️ Conta parada',
   session_taken: '🔒 Sessão tomada / conta bloqueada', sale: '💰 Venda', pm: '✉️ Mensagem privada',
 };
 

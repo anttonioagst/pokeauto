@@ -585,7 +585,7 @@ export class ProgressionRunner {
   }
 
   // ---------------------------------------------------------------- ciclo
-  tick(): void {
+  tick(purchaseGoal = false, strategicRoute = false): void {
     const now = this.deps.now();
     const e = this.deps.estado();
     this.stats.sample(now, this.deps.huntSlug(), this.deps.xpTotal(), this.gold());
@@ -608,6 +608,22 @@ export class ProgressionRunner {
     if (this.pending) {
       if (this.pending.act.confirmed()) this.finish(true, 'confirmado pelo estado do jogo');
       else if (now - this.pending.sentAt > CONFIRM_TIMEOUT_MS) this.finish(false, 'o jogo não confirmou');
+    }
+    if (purchaseGoal) {
+      this.leaveObjective();
+      this.objective = 'gold';
+      this.objectiveUntil = 0;
+      this.now_ = 'Juntando Gold para a meta de compra.';
+      return;
+    }
+    if (strategicRoute) {
+      this.leaveObjective();
+      this.objective = 'idle';
+      this.objectiveUntil = 0;
+      this.now_ = 'Rota definida pelo plano de RMT.';
+      this.training = null;
+      this.build(now);
+      return;
     }
     this.plan(now);
     this.capture(now);

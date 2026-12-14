@@ -30,7 +30,7 @@ export interface FeedRow {
 
 const ALERT_CAT: Record<AlertKind, Cat> = {
   no_items: 'alert', outbid: 'alert', high_grade: 'alert', disconnected: 'alert',
-  shiny: 'shiny', drop_raro: 'drop', sale: 'sale', pm: 'message', wipe: 'alert', stalled: 'alert', session_taken: 'alert',
+  shiny: 'shiny', shiny_seen: 'shiny', drop_raro: 'drop', sale: 'sale', pm: 'message', wipe: 'alert', stalled: 'alert', session_taken: 'alert',
 };
 
 function decisionCat(kind: DecisionLog['kind'] | string, message: string): Cat {
